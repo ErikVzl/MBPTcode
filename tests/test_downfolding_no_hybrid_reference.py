@@ -1,6 +1,8 @@
 """The natural-orbital route on references that are not HF (PBE, PBE0).
 With the coupling of the rotation only (spec decision 7, Delta folds
-F_s = T^T diag(eps) T) such a reference has the structure of the HF case: no
+F_s = T^T diag(eps) T, the default delta_coupling='rotation'; the bare
+coupling is tested in tests/test_downfolding_no_bare_coupling.py) such a
+reference has the structure of the HF case: no
 occupied-virtual block, no singles term, the E_0 term as derived. The
 exchange part of the coupling, <t|Sigma_x - v_xc|e>, is left out and only
 its norms are reported (`diagnostics['fock_coupling']['left_out']`). No
@@ -186,10 +188,15 @@ def test_left_out_norms_are_reported(lows, hs):
     assert max(exact.values()) < 1e-7
 
 
-def test_no_public_block_or_coupling_option():
+def test_one_public_coupling_option_with_the_rotation_default():
+    # the blocks stay a private test hook; the operator the coupling is
+    # taken from is one public option, delta_coupling, whose default is the
+    # rotation only (spec decision 7)
     params = inspect.signature(build_effective_hamiltonian).parameters
     assert 'blocks' not in params
     assert '_blocks' in params   # the private test hook
-    assert not [p for p in params
-                if p != '_blocks' and any(w in p for w in
-                                          ('coupling', 'operator', 'fock'))]
+    assert [p for p in params
+            if p != '_blocks' and any(w in p for w in
+                                      ('coupling', 'operator', 'fock'))] \
+        == ['delta_coupling']
+    assert params['delta_coupling'].default == 'rotation'

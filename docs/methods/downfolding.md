@@ -497,6 +497,11 @@ the basis leaves as the identity (the occupied one with
   orbitals the coupling is identically zero on any reference: nothing is
   built, `h.hybridization` is None, and the route is bit for bit the one
   before natural orbitals, with `delta=True` or `False`.
+  `delta_coupling='bare'` takes b from the bare Fock operator instead,
+  `b_particle = F(A_v, E_v) U_E`, `b_hole = F(A_o, I) U_I`, the operator
+  the levels and the core Fock operator of h_eff come from (see
+  [References that are not HF](#references-that-are-not-hf));
+  `'rotation'`, F_s as above, is the default.
 
 With M the eigenstates of the static active Hamiltonian with one electron
 less (particle side) or more (hole side), Delta and the Hamiltonian it
@@ -1113,6 +1118,25 @@ molecules with `sigma='srg'` (runs of 2026-11-27, outside the tests):
   with Delta lie -2.1 to +7.0 mEh from FCI at 1.1 A. The offset is there with Delta off and with
   canonical orbitals, so it is a property of the static downfolding on a
   hybrid reference, not of Delta.
+
+**The bare coupling, `delta_coupling='bare'`.** Delta then folds the
+blocks of the bare Fock operator F between active and environment orbitals,
+the rotation and X together, so that the coupling, the levels lam and the
+active one-body part come from one operator, as in the prototype. It is the
+same as the default on HF (to the fit error of a density-fitted mean field)
+and couples canonical orbitals of a reference that is not HF through X; a
+canonical space folds it only when it is given the identity rotation as its
+basis (a space without a basis builds no coupling). The occupied-virtual
+blocks of X and the correlation part S stay out; E_0's Delta term does not
+depend on the choice, and `h.diagnostics['fock_coupling']['coupling']`
+names it (`tests/test_downfolding_no_bare_coupling.py`). What it does on a
+KS reference, measured outside the tests (QUEST nitrosomethane/cc-pVDZ, PBE0
+with 40 % exchange, the virtual-NO CAS(8,6), canonical occupied orbitals,
+Loewdin Delta, three states, runs of 2026-11-30): the bare coupling lowers
+the excitation energies by 0.6 to 0.7 eV against the rotation-only one and
+brings them to the RHF ones (cRPA with `sigma='srg'`: mean signed error
++0.65 eV against +1.35 eV with the rotation only and +0.71 eV on RHF); on
+RHF the two give the same energies.
 
 Future work: first decompose that offset term by term (a canonical
 CAS(6,6), HF against PBE0); only then decide which piece is folded next,

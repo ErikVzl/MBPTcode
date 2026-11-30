@@ -55,8 +55,9 @@ from src.EffectiveHamiltonian.solvers.solve import (ENGINES,
 
 from .core import core_terms
 from .double_counting import double_counting
-from .hybridization import (DEFAULT_BLOCKS, DELTA_METHODS, STATIC_METHODS,
-                            Coupling, DeltaOffWarning, StaticDeltaWarning,
+from .hybridization import (COUPLINGS, DEFAULT_BLOCKS, DELTA_METHODS,
+                            STATIC_METHODS, Coupling, DeltaOffWarning,
+                            StaticDeltaWarning,
                             fock_coupling, state_averaged_delta,
                             static_mf_delta)
 from .methods import LOW_LEVEL
@@ -692,7 +693,8 @@ def run_low_level(mf, method='rpa', **method_opts):
 
 
 def build_effective_hamiltonian(low, active_space, spin_free=True,
-                                numerics=None, delta=True, _blocks=None,
+                                numerics=None, delta=True,
+                                delta_coupling='rotation', _blocks=None,
                                 **method_opts):
     """The `DownfoldedHamiltonian` of `active_space`, downfolded from the
     low-level result `low`: g_eff, space, energies, diagnostics,
@@ -786,6 +788,21 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
     the three are one number. `hybridization` itself is not an option here
     (TypeError): it follows from `delta` and the basis.
 
+    delta_coupling: the operator the coupling is taken from (`fock_coupling`,
+    COUPLINGS; either spelling, anything else ValueError). 'rotation', the
+    default: F_s = T^T diag(eps) T, the reference's own operator in the
+    rotated basis, so the rotation only (spec decision 7). 'bare': the bare
+    Fock operator F, the operator the levels lam and the core Fock operator
+    of h_eff are built from, so the rotation and X = Sigma_x - v_xc between
+    active and environment orbitals together. The two are the same on HF
+    (to the fit error of a density-fitted mean field). On a reference that
+    is not HF 'bare' couples canonical orbitals too; a space without a basis
+    still builds no coupling, so a canonical space that should fold X takes
+    the identity rotation as its basis. With 'bare' the 'left_out' norms of
+    the folded blocks are 0.0, and diagnostics['fock_coupling']['coupling']
+    names the choice. E_0's Delta term e_c_hybridization does not depend on
+    it.
+
     `numerical_flags` lists every named flag behind this
     Hamiltonian (src.Base.numerical_flags): those of the low-level run
     (`low.numerical_flags`) and those raised while building it, each
@@ -795,6 +812,8 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
         raise TypeError(
             f'delta={delta!r}: True (on a rotated orbital basis, build the '
             f'coupling that Delta folds) or False (leave it out).')
+    delta_coupling = require_choice(delta_coupling, COUPLINGS,
+                                    'delta_coupling')
     mf = low.mf
     mol = mf.mol
     mo, eps, nocc = _spin_channels(mf)
@@ -842,9 +861,11 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
             # on, are refused above (_require_delta_route)
             coupling = fock_coupling(
                 mf, mo[0], rotations[0], eps[0], spaces[0],
-                blocks=DEFAULT_BLOCKS if _blocks is None else _blocks)
+                blocks=DEFAULT_BLOCKS if _blocks is None else _blocks,
+                coupling=delta_coupling)
             diagnostics['fock_coupling'] = {'folded': coupling.norms,
-                                            'left_out': coupling.left_out}
+                                            'left_out': coupling.left_out,
+                                            'coupling': coupling.coupling}
         elif rotated:
             # stacklevel 2: the caller of build_effective_hamiltonian
             flag('delta_off',

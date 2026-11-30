@@ -20,6 +20,18 @@ on any reference. X = F - F_s, the exchange part Sigma_x - v_xc of the bare
 Fock operator on a reference that is not HF, is not folded between active
 and environment orbitals (spec 6e); its norms are reported.
 
+That is the default, coupling='rotation'. coupling='bare' folds the blocks of
+the bare Fock operator itself instead, B_p = F(A_v, E_v) U_E and B_h =
+F(A_o, I) U_I: the rotation and X together, so that the coupling, the levels
+lam and the active one-body part (the core Fock operator, h_eff) all come
+from the one operator F. On HF the two are the same (with exact integrals; a
+density-fitted HF differs by its fit error). On a reference that is not HF,
+'bare' is not zero for canonical orbitals: X couples them too, and a space
+that should fold it takes an orbital basis (the identity rotation for
+canonical orbitals). The occupied-virtual blocks of X ('ao_ev', 'i_av',
+'i_ev') are left out either way, and the correlation part <t|Sigma_c|e>
+everywhere.
+
 Delta itself is energy dependent, Delta_tu(w) = sum_e b_te b_ue / (w - lam_e)
 (particle side) + sum_i b_ti b_ui / (w - lam_i) (hole side), and is solved by
 the dynamic backends of solvers/dynamic_backends.py. Both sides are folded
@@ -53,6 +65,7 @@ from pyscf import scf
 from pyscf.scf.hf import get_jk
 
 from src.Base.numerics.numerics import numerics_or_default
+from src.Base.utils.choices import require_choice
 
 from .spin import spin_weight
 
@@ -60,6 +73,12 @@ from .spin import spin_weight
 #: space can create: active virtual - environment virtual (particle side) and
 #: active occupied - inactive occupied (hole side)
 COUPLING_BLOCKS = ('av_ev', 'ao_i')
+
+#: the operators the coupling may be taken from (`fock_coupling`): the
+#: reference's own operator in the rotated basis, F_s = T^T diag(eps) T (the
+#: rotation only, the default), or the bare Fock operator F (the rotation and
+#: X = Sigma_x - v_xc between active and environment orbitals)
+COUPLINGS = ('rotation', 'bare')
 
 #: the blocks Delta folds: both, so that Delta folds every block whose
 #: coupling the E_0 term e_c_hybridization contains (spec 6b). A block whose
@@ -117,6 +136,8 @@ class Coupling:
         error on a density-fitted HF one.
     blocks: the blocks folded; the rows of a block not in `blocks` are zero.
     n_act_occ: the number of active occupied orbitals (the first rows).
+    coupling: the operator b is taken from (COUPLINGS): 'rotation', F_s,
+        or 'bare', F.
     d_sa: None, or (D, c), the static form 'static_sa' of Delta
         (`state_averaged_delta`): D (n_act, n_act) is added to h and c to the
         constant. Set by `DownfoldedHamiltonian.prepare_delta`, which
@@ -133,6 +154,7 @@ class Coupling:
     blocks: tuple
     n_act_occ: int
     d_sa: Optional[tuple] = None
+    coupling: str = 'rotation'
 
     def sides(self):
         """The coupling as plain data for the dynamic backends of the
@@ -162,7 +184,7 @@ class Coupling:
 
 
 def fock_coupling(mf, mo_rotated, T, eps, active_space,
-                  blocks=COUPLING_BLOCKS, spin=None):
+                  blocks=COUPLING_BLOCKS, spin=None, coupling='rotation'):
     """The `Coupling` of one spin channel of the reference `mf`.
 
     mo_rotated = mo_coeff @ T are the orbitals of the active space, T its
@@ -174,7 +196,15 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
     mf.make_rdm1() as h0 + J[D_a + D_b] - K[D_s] (spec 6c). An unrestricted
     reference without `spin`, or a restricted one with it, is refused
     (ValueError). `blocks` is a subset of COUPLING_BLOCKS; the other block
-    is zeroed, its norm reported."""
+    is zeroed, its norm reported.
+
+    coupling (COUPLINGS; either spelling, `require_choice`): 'rotation', the
+    default, takes b from F_s, the rotation only; 'bare' takes it from F,
+    the rotation and X = F - F_s together. The levels lam are those of F
+    either way. `left_out` holds the norms of X that Delta does not fold:
+    every block with 'rotation'; with 'bare' the blocks it folds (those of
+    `blocks`, 'av_ev' and 'ao_i' by default) are 0.0, and the
+    occupied-virtual blocks remain."""
     unrestricted = isinstance(mf, scf.uhf.UHF)
     if unrestricted and spin not in (0, 1):
         raise ValueError(
@@ -184,6 +214,7 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
         raise ValueError(
             f'spin={spin!r}: a restricted reference is one spin channel; '
             f'leave spin=None.')
+    coupling = require_choice(coupling, COUPLINGS, 'coupling')
     unknown = [b for b in blocks if b not in COUPLING_BLOCKS]
     if unknown:
         raise ValueError(f'unknown coupling blocks {unknown}; the blocks are '
@@ -207,23 +238,26 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
 
     lam_virtual, u_e = np.linalg.eigh(sub(F, ev, ev))
     lam_occupied, u_i = np.linalg.eigh(sub(F, i, i))
+    source = F_s if coupling == 'rotation' else F
     b_particle = np.zeros((len(act), len(ev)))
-    b_particle[n_occ:] = sub(F_s, av, ev) @ u_e
+    b_particle[n_occ:] = sub(source, av, ev) @ u_e
     b_hole = np.zeros((len(act), len(i)))
-    b_hole[:n_occ] = sub(F_s, ao, i) @ u_i
+    b_hole[:n_occ] = sub(source, ao, i) @ u_i
     norms = {'av_ev': float(np.linalg.norm(b_particle)),
              'ao_i': float(np.linalg.norm(b_hole))}
     if 'av_ev' not in blocks:
         b_particle[:] = 0.0
     if 'ao_i' not in blocks:
         b_hole[:] = 0.0
-    left_out = {name: float(np.linalg.norm(sub(X, r, c)))
+    folded_x = tuple(blocks) if coupling == 'bare' else ()
+    left_out = {name: 0.0 if name in folded_x
+                else float(np.linalg.norm(sub(X, r, c)))
                 for name, (r, c) in (('av_ev', (av, ev)), ('ao_i', (ao, i)),
                                      ('ao_ev', (ao, ev)), ('i_av', (i, av)),
                                      ('i_ev', (i, ev)))}
     return Coupling(b_particle, lam_virtual, b_hole, lam_occupied,
                     np.diag(sub(F, act, act)).copy(), norms, left_out,
-                    tuple(blocks), n_occ)
+                    tuple(blocks), n_occ, coupling=coupling)
 
 
 def removal_moment(h1, eri, dm1, dm2):
