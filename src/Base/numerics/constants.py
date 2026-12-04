@@ -492,11 +492,17 @@ FCI_CONV_TOL = 1e-13
 # S' by shift [S'(S'+1) - S(S+1)]: 2 Eh from a singlet to a triplet, 4 Eh
 # from a triplet to a quintet. pyscf's default, 0.2, lifts a triplet by 0.4
 # Eh only, which on H4/sto-3g left the lowest triplet below the fourth
-# singlet (tests/test_active_space_solver.py); 0.5 sufficed there.
+# singlet (tests/test_active_space_solver.py); 0.5 sufficed there. 1.0 (2 Eh
+# to a triplet) did not suffice when many roots are asked of a space with
+# Rydberg orbitals: formaldehyde aug-cc-pVDZ RHF, natural orbitals, a (4,7)
+# space with the 3s3p shell, 27 singlet roots for a state-averaged Delta,
+# roots 21-26 were triplets. 5.0 lifts a triplet by 10 Eh. The penalty is
+# zero on the requested spin, so the energies and states of the requested
+# roots do not depend on it; only how far the other spins are kept away.
 # FCI_SPIN_SQUARE_TOL: how far <S^2> of a returned root may be from S(S+1);
 # a root beyond it is of another spin and is refused, its energy carrying the
 # penalty.
-FCI_SPIN_PENALTY_SHIFT = 1.0
+FCI_SPIN_PENALTY_SHIFT = 5.0
 FCI_SPIN_SQUARE_TOL = 1e-6
 
 # The active-space DMRG (block2): bond dimension, sweep count, the noise added
