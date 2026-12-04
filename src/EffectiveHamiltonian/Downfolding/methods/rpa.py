@@ -371,9 +371,9 @@ def downfold(low, active_space, screening='crpa', sigma=None,
         exchange but not its Coulomb hole, which lies in the dropped
         iG^A(W - W^A[v_eff]): W^A[v_eff] = W^A[W_r(0)] equals W only at
         omega = 0. 'static' is that term's static (COHSEX,
-        fast-environment) limit, an approximation to it: it overshoots the
-        frequency-dependent term where the residual modes are slow
-        (docs/methods/downfolding.md). The frequency-dependent term, which
+        fast-environment) limit, an approximation to it, which differs
+        from the frequency-dependent term where the residual modes are slow
+        (measured on canonical orbitals only, docs/methods/downfolding.md). The frequency-dependent term, which
         needs W_r(omega) on the active lines, is planned as a further
         value and not built. The 'coh' diagnostic records it, one array per
         spin channel like sigma_bar.

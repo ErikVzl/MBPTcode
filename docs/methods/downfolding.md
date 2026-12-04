@@ -1604,17 +1604,25 @@ Sigma_bar^E already.
   energies and raises electron affinities, and shifts an excitation by
   about COH_aa - COH_ii.
   `'bare'` has none (v~ = 0).
-- The static limit overshoots the frequency-dependent term where the
-  residual modes are slow. On canonical casida spaces of QUEST molecules
-  (aug-cc-pVDZ, the frequency-dependent term from the residual RPA poles)
-  the excitation energies with `'static'` lie 0.14 (RHF) and 0.28 eV
-  (PBE0 with 40 % exchange) above it at the median, up to 0.5 eV; the IPs
-  0.03 and 0.06 eV.
+- How far the static limit lies from the frequency-dependent term is
+  measured on canonical orbitals only (casida, the frequency-dependent term
+  from the residual RPA poles; acetone, acrolein and formamide,
+  aug-cc-pVDZ). There the term mostly raises the excitation energies, and
+  `'static'` lies above the
+  frequency-dependent term in 74 of 78 states: by 0.14 (RHF) and 0.28 eV
+  (PBE0 with 40 % exchange) at the median, up to 0.5 eV; the IPs by 0.03
+  and 0.06 eV. It lies above also in the two states where it lowers the
+  energy, so the difference is not a fraction of the term.
 - On 376 singlet and triplet valence states of 32 QUEST molecules (cRPA,
-  `sigma='averaged'`, virtual natural orbitals with Delta, aug-cc-pVDZ) it
-  takes the mean signed error against the TBE from +0.63 to +0.11 eV on
-  PBE0(0.4) and from +0.67 to +0.16 eV on RHF, and halves the mean
-  absolute error; n -> pi* states move by about -0.85 eV.
+  `sigma='averaged'`, canonical occupied and natural-orbital virtual
+  orbitals with Delta, aug-cc-pVDZ) `'static'` takes the mean signed error
+  against the TBE from +0.63 to +0.11 eV on PBE0(0.4) and from +0.67 to
+  +0.16 eV on RHF, and halves the mean absolute error; n -> pi* states
+  move by about -0.85 eV (the term lowers the excitation energies on these
+  spaces). The difference to the frequency-dependent term is **not
+  measured** on natural-orbital spaces: it may have another size there,
+  or another sign, so how close the frequency-dependent term stays to the
+  TBE is open until it is built.
 
 **Planned: the frequency-dependent term.** The rigorous form (at the GW
 level, with mean-field G^A) keeps the frequency dependence of the dropped
