@@ -28,6 +28,10 @@ class DownfoldingTerms:
         only when the general layer built that coupling (an active space on
         a rotated orbital basis, Delta on: the method's `downfold` gets
         hybridization=True); else 0.0, not computed. Always 0.0 for 'hf'.
+    coh: None, or the static Coulomb hole of the active lines, each block
+        (n_act, n_act), one per spin channel like sigma_bar: COH_tu =
+        1/2 sum_{p in A} vt_(tp|pu) over the same spin (methods/rpa.py,
+        coh='static'). Only with a sigma_bar (dc='hartree').
     """
     vtilde: tuple
     sigma_bar: Optional[tuple]
@@ -36,3 +40,4 @@ class DownfoldingTerms:
     dc: str
     diagnostics: dict = field(default_factory=dict)
     e_c_hybridization: float = 0.0
+    coh: Optional[tuple] = None

@@ -3,7 +3,8 @@
 E_0 = E_nuc + E_core + E_Hartree + E_exchange        (the environment)
       + E_Hartree,dc + E_exchange,dc                  (E_HF,ee[vtilde])
       + E_c[v] - E_c^A[v_eff] - dE_c^A
-      (+ the exchange energy term - Tr[Sigma_bar gamma^A,0] with Sigma^E),
+      (+ the exchange energy term - Tr[Sigma_bar gamma^A,0] with Sigma^E)
+      (- Tr[COH gamma^A,0] with the static Coulomb hole),
 with dE_c^A = E_c^{A,Delta}[v_eff] - E_c^A[v_eff].
 The `Energies` record keeps every one of these on its own; `eh`, `ex` and
 `ec` are the Hartree, exchange and correlation sums of each line pair.
@@ -63,6 +64,10 @@ class Energies:
         -2 e_exchange_dc; nonzero only with dc='hartree'.
     e_sigma_trace: Tr[Sigma_bar gamma^A,0]; E_0 subtracts it; nonzero only
         with a Sigma_bar.
+    e_coh_trace: Tr[COH gamma^A,0] of the static Coulomb hole of the active
+        lines (methods/rpa.py, coh='static'); E_0 subtracts it, as the
+        Sigma_bar trace, so the reference determinant of H_eff keeps its
+        energy. 0.0 without a Coulomb hole.
     e_c_hybridization: dE_c^A = E_c^{A,Delta}[v_eff] - E_c^A[v_eff], the
         change of the active space's RPA correlation energy when its
         orbitals are dressed by the coupling to the environment that Delta
@@ -79,7 +84,8 @@ class Energies:
     ec = e_c_full - e_c_active - e_c_hybridization.
 
     The two constants (zero_body.py says why there are two):
-    e0 = e_nuc + e_core + eh + ex + ec - e_sigma_trace, every term: the
+    e0 = e_nuc + e_core + eh + ex + ec - e_sigma_trace - e_coh_trace,
+        every term: the
         constant of the active space coupled to the environment, to which
         an active energy computed with Delta is added.
     e0_without_delta: the same without e_c_hybridization, the ten terms of
@@ -114,6 +120,7 @@ class Energies:
     e_exchange_term: float
     e_sigma_trace: float
     e_c_hybridization: float = 0.0
+    e_coh_trace: float = 0.0
 
     @property
     def eh(self):
@@ -138,7 +145,7 @@ class Energies:
         the environment (with Delta). Equal to e0_without_delta, and so to
         g_eff[0], when e_c_hybridization is zero."""
         return (self.e_nuc + self.e_core + self.eh + self.ex + self.ec
-                - self.e_sigma_trace)
+                - self.e_sigma_trace - self.e_coh_trace)
 
     @property
     def e0_without_delta(self):
@@ -147,7 +154,8 @@ class Energies:
         Delta, term for term in the same order, so that it is that number
         to the bit."""
         return (self.e_nuc + self.e_core + self.eh + self.ex
-                + (self.e_c_full - self.e_c_active) - self.e_sigma_trace)
+                + (self.e_c_full - self.e_c_active) - self.e_sigma_trace
+                - self.e_coh_trace)
 
 
 def assemble_energies(e_nuc, core, dc, terms):
@@ -162,4 +170,5 @@ def assemble_energies(e_nuc, core, dc, terms):
                     e_c_full=terms.e_c_full, e_c_active=terms.e_c_active,
                     e_exchange_term=dc.e_exchange_term,
                     e_sigma_trace=dc.e_sigma_trace,
-                    e_c_hybridization=terms.e_c_hybridization)
+                    e_c_hybridization=terms.e_c_hybridization,
+                    e_coh_trace=dc.e_coh_trace)

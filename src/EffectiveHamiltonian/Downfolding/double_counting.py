@@ -10,7 +10,8 @@ With a static self-energy Sigma_bar, which carries the exchange, the
 convention is dc='hartree': h_eff subtracts the Hartree part only, E_0 gains
 the exchange energy term (`exchange_energy_term`) for the exchange half that
 stays, and subtracts Tr[Sigma_bar gamma^A,0] (`sigma_trace`) for the
-Sigma_bar added to h_eff. `double_counting` makes all of it from a method's
+Sigma_bar added to h_eff, and Tr[COH gamma^A,0] for the static Coulomb hole
+when the method hands one back (it comes with Sigma_bar only). `double_counting` makes all of it from a method's
 `DownfoldingTerms`, as the `DoubleCounting` record. Every quantity is per
 spin channel (spin.py).
 """
@@ -44,6 +45,7 @@ class DoubleCounting:
     e_exchange_dc: float
     e_exchange_term: float
     e_sigma_trace: float
+    e_coh_trace: float = 0.0
 
 
 def double_counting(terms, n_act_occ):
@@ -52,7 +54,8 @@ def double_counting(terms, n_act_occ):
 
     A Sigma_bar with dc='full' is refused: Sigma_bar carries the exchange,
     so it comes with dc='hartree', which also sets the double counting and
-    E_0 to match.
+    E_0 to match. So is a Coulomb hole with dc='full': it is the other half
+    of the screened exchange that dc='hartree' leaves to the solver.
     """
     mode = require_choice(terms.dc, DC_MODES, 'dc')
     if terms.sigma_bar is not None and mode == 'full':
@@ -61,6 +64,13 @@ def double_counting(terms, n_act_occ):
             "dc='full'; Sigma_bar carries the exchange, so it comes with "
             "dc='hartree', which also sets the double counting and E_0 to "
             "match.")
+    coh = terms.coh
+    if coh is not None and mode == 'full':
+        raise ValueError(
+            "the low-level method returned a static Coulomb hole with "
+            "dc='full'; the Coulomb hole is the other half of the screened "
+            "exchange that dc='hartree' (with Sigma_bar) leaves to the "
+            "solver, so it comes with dc='hartree' only.")
     hartree, exchange = double_counting_potential(terms.vtilde, n_act_occ)
     e_hartree_dc, e_exchange_dc = double_counting_energy(terms.vtilde,
                                                          n_act_occ)
@@ -69,8 +79,10 @@ def double_counting(terms, n_act_occ):
         e_exchange_term = exchange_energy_term(terms.vtilde, n_act_occ)
         if terms.sigma_bar is not None:
             e_sigma_trace = sigma_trace(terms.sigma_bar, n_act_occ)
+    e_coh_trace = 0.0 if coh is None else sigma_trace(coh, n_act_occ)
     return DoubleCounting(mode, hartree, exchange, e_hartree_dc,
-                          e_exchange_dc, e_exchange_term, e_sigma_trace)
+                          e_exchange_dc, e_exchange_term, e_sigma_trace,
+                          e_coh_trace)
 
 
 def double_counting_potential(vtilde, n_act_occ):
@@ -143,6 +155,7 @@ def sigma_trace(sigma_bar, n_act_occ):
     """Tr[Sigma_bar gamma^A,0] = sum_s sum_{k in A_o^s} Sigma_bar^s_kk
     (restricted: 2 sum_k Sigma_bar_kk), the energy the static self-energy adds
     to the reference determinant; E_0 subtracts it. sigma_bar holds one array
-    per spin channel, (s,) restricted or (a, b)."""
+    per spin channel, (s,) restricted or (a, b). The same trace of the
+    static Coulomb hole is its E_0 term."""
     return float(spin_weight(sigma_bar)
                  * sum(np.trace(s[:n, :n]) for s, n in zip(sigma_bar, n_act_occ)))

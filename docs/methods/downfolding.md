@@ -135,6 +135,7 @@ Options of the RPA:
 | | `spin_free` | `True` (default): spatial-orbital `g_eff`, for UHF/UKS the per-spin blocks `(h_alpha, h_beta)` and `(aa, ab, bb)`; `False`: the 2 n_act interleaved spin orbitals |
 | | `screening` | `'bare'`, `'crpa'` (default), `'crpa_ph'`; `'mrpa'` on `'casida'` only |
 | | `sigma` | `None` (default, the paper's scheme), `'srg'` or `'averaged'` (Sigma^E, below). On `'casida'` 'srg' is damped at `srg_s`, on `'imagfrequency'` and `'space-time'` it is s = inf, continued from the imaginary axis. Not the default: with `crpa` it can be unreliable, see [Known difficulties](#known-difficulties) |
+| | `coh` | `None` (default) or `'static'`, with `sigma` set only: the static Coulomb hole of the active lines, added to h_eff next to Sigma_bar ([below](#the-static-coulomb-hole-of-the-active-lines-cohstatic)) |
 | | `sigma_energies` | `'mf'` (default): Sigma^E at the mean-field energies of the active orbitals; `'qp'`: at their QP energies (`low.qp`, needs `qp=True`; refused with `sigma=None`) |
 | | `diagnostics` | a tuple of names, default all; see below |
 | | `numerics` | `None` (default): the settings of the run; a `Numerics` whose `downfolding` section (the Sigma^E settings `srg_s`, `pole_margin`, `continuation_margin`; the cut check of a rotated basis, `no_cut_warn`; the Delta settings `delta_pole_warn`, `delta_conv`, `delta_max_iter`, `delta_weight_floor`, `delta_degenerate`, `delta_linearization_warn`, `delta_occupation_floor`, `delta_lanczos_depth`, `delta_rank_tol`, `delta_remainder_warn`) and `layout` section (the memory of the dense Delta methods, `delta_dense_gb`) are used for this Hamiltonian instead, the rest equal to the run's. The record keeps them as `h.numerics`, and `h.solve` hands them to the Delta solvers ([Settings](#the-settings-of-delta)) |
@@ -230,6 +231,7 @@ for their sum:
 | `e_c_active` | correlation energy of the active space, E_c^A[v_eff]: the double-counting correction of the correlation energy | - |
 | `e_exchange_term` | the exchange term that comes with Sigma^E (-2 `e_exchange_dc`); zero with `sigma=None` | + |
 | `e_sigma_trace` | Tr[Sigma_bar gamma^A,0]; zero with `sigma=None` | - |
+| `e_coh_trace` | Tr[COH gamma^A,0] of the static Coulomb hole; zero with `coh=None` | - |
 | `e_c_hybridization` | dE_c^A = E_c^{A,Delta}[v_eff] - E_c^A[v_eff], the change of the active space's RPA correlation energy when its orbitals are dressed by the coupling Delta folds ([E_0 with Delta](#e_0-with-delta)); 0.0, not computed, without a coupling (canonical orbitals, `delta=False`) and for `method='hf'` | - (in `e0` only) |
 
 Three properties give the sums per kind, `eh = e_hartree + e_hartree_dc`,
@@ -249,7 +251,7 @@ uses.
 
 The diagnostics (`h.diagnostics`, keyed by name: `'static_defect'`,
 `'ec_active_casida'`, `'sigma_poles'`, `'sigma_continuation'`,
-`'qp_energies'`, `'fock_coupling'`, each where it applies) and the named flags
+`'qp_energies'`, `'coh'`, `'fock_coupling'`, each where it applies) and the named flags
 (`h.numerical_flags`) are described in
 [Checks that are always on](#checks-that-are-always-on).
 
@@ -592,7 +594,8 @@ agrees with a brute-force solve to 1e-14). In imaginary time the form needs
 the cosine and the sine transform of the tau-loop quantities. On casida the
 extension would go through the full RPA resolvent of the stored modes; that
 is not worked out. Nothing here needs W^r away from omega = 0, and none is
-built.
+built; the frequency-dependent Coulomb hole of the active lines would
+([the static Coulomb hole](#the-static-coulomb-hole-of-the-active-lines-cohstatic)).
 
 ### The Delta methods
 
@@ -1569,6 +1572,64 @@ integrals: beyond the 0.26 Ha margin up to 4.2e-5 Eh on water, 8.2e-6 on
 NH3 and 8.5e-5 on benzene (G1 grid). The FCI energy of H_eff with
 `sigma='srg'` agrees to 1.2e-6 Eh on NH3.
 
+### The static Coulomb hole of the active lines (`coh='static'`)
+
+With Sigma^E the solver's instantaneous v_eff gives every active line its
+screened exchange (SEX): the exchange of v~ that dc='hartree' leaves in the
+two-body term. It does not give the Coulomb hole (COH) that goes with it.
+That lies in the dropped term iG^A (W - W^A[v_eff]): W = W^A[W^r(omega)] at
+every frequency, but W^A[v_eff] = W^A[W^r(0)] only at omega = 0, and the
+self-energy integrates over omega. The static (COHSEX, fast-environment)
+limit of the dropped term is
+
+    COH_tu = 1/2 sum over p in A of v~_(tp|pu),
+
+per spin channel with p of the same spin (`static_coulomb_hole`).
+`coh='static'` is this limit, an approximation to the dropped term, not the
+term itself: it treats the residual screening as instantaneous. The
+equal-time W^r(0) - v with the symmetric time ordering 1/2 [G(0+) + G(0-)]
+gives -n_p + 1/2, the -n_p half being the SEX the solver already has and
+the 1/2 half the polaron shift of a particle in the polarization it induces
+itself (Lang-Firsov). A static normal-ordered two-body operator cannot hold
+it, so it is a one-body term. The environment's own COH (p in E) is in
+Sigma_bar^E already.
+
+- `coh='static'` adds it to h_eff next to Sigma_bar, and E_0 subtracts
+  Tr[COH gamma^A,0] (`e_coh_trace`), as for Sigma_bar, so the reference
+  determinant keeps its energy. It needs `sigma` set (ValueError
+  otherwise): with dc='full' the solver has no SEX, and the COH alone would
+  be half a pair. The `'coh'` diagnostic records it.
+- It is negative on every level with `crpa` (v~ = W^r(0) - v is negative
+  semidefinite) and larger for compact orbitals, so it lowers ionization
+  energies and raises electron affinities, and shifts an excitation by
+  about COH_aa - COH_ii.
+  `'bare'` has none (v~ = 0).
+- The static limit overshoots the frequency-dependent term where the
+  residual modes are slow. On canonical casida spaces of QUEST molecules
+  (aug-cc-pVDZ, the frequency-dependent term from the residual RPA poles)
+  the excitation energies with `'static'` lie 0.14 (RHF) and 0.28 eV
+  (PBE0 with 40 % exchange) above it at the median, up to 0.5 eV; the IPs
+  0.03 and 0.06 eV.
+- On 376 singlet and triplet valence states of 32 QUEST molecules (cRPA,
+  `sigma='averaged'`, virtual natural orbitals with Delta, aug-cc-pVDZ) it
+  takes the mean signed error against the TBE from +0.63 to +0.11 eV on
+  PBE0(0.4) and from +0.67 to +0.16 eV on RHF, and halves the mean
+  absolute error; n -> pi* states move by about -0.85 eV.
+
+**Planned: the frequency-dependent term.** The rigorous form (at the GW
+level, with mean-field G^A) keeps the frequency dependence of the dropped
+term: iG^A [W^r(omega) - W^r(0)] on the active lines, reduced to a static
+one-body term in the same `'srg'`/`'averaged'` forms as Sigma_bar^E, with
+the active orbitals as intermediate states, and minus the instantaneous SEX
+the solver already holds. It tends to `'static'` when the residual modes
+are fast. It needs W^r(omega) on the active lines, which is not built
+([W^r is static](#wr-is-static-and-why-the-formula-stays-at-omega--0)):
+the residual RPA poles on casida with canonical orbitals, P^r(i w) from the
+complex block inverse on a rotated basis, and W^r on the imaginary-axis
+nodes continued by Pade (as Sigma_bar^E) on imagfrequency. It is to come as
+a further `coh` value; until then `'static'` is the only one, with the
+overshoot above.
+
 ### Sigma^E at the QP energies (`qp=True`, `sigma_energies='qp'`)
 
 `run_low_level(mf, method='rpa', ..., qp=True)` also solves one-shot diagonal
@@ -1698,6 +1759,8 @@ and on the call (`method='rpa'`):
   `'sigma_continuation'` on imagfrequency and space-time, both only with
   `sigma` set. `'qp_energies'` only when `low.qp` is set (`qp=True`) and the
   active space is on canonical orbitals (on a rotated basis it is left out).
+  `'coh'`, the static Coulomb hole matrix (a pair for two channels), only
+  with `coh='static'`.
 - `'fock_coupling'` is not one of the names `diagnostics=` takes: it is
   recorded whenever the Fock coupling is built (a rotated basis with Delta
   on), whatever `diagnostics` is.

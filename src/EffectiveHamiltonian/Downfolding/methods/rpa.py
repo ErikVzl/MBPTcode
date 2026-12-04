@@ -100,9 +100,10 @@ METHOD = 'rpa'
 MODES = ('casida', 'imagfrequency', 'space-time')
 SCREENINGS = ('bare', 'crpa', 'crpa_ph', 'mrpa')
 SIGMAS = (None, 'srg', 'averaged')
+COHS = (None, 'static')
 SIGMA_ENERGIES = ('mf', 'qp')
 DIAGNOSTICS = ('static_defect', 'ec_active_casida', 'sigma_poles',
-               'sigma_continuation', 'qp_energies')
+               'sigma_continuation', 'qp_energies', 'coh')
 
 
 class SigmaNearPoleWarning(RuntimeWarning):
@@ -329,7 +330,7 @@ def run(mf, mode='casida', df=True, numerics=None, qp=False,
 
 def downfold(low, active_space, screening='crpa', sigma=None,
              sigma_energies='mf', diagnostics=DIAGNOSTICS, numerics=None,
-             hybridization=False, **opts):
+             hybridization=False, coh=None, **opts):
     """The DownfoldingTerms of the RPA on the active space `active_space`.
 
     `active_space` is one ActiveSpace for a restricted low-level result, and
@@ -362,6 +363,20 @@ def downfold(low, active_space, screening='crpa', sigma=None,
         the starting point (docs/methods/downfolding.md). The
         names in any case and with '-' or '_' ('SRG', 'Averaged'), as
         screening; anything but None and those is refused.
+    coh: None (default) | 'static', with sigma set only (ValueError
+        otherwise, and for any other name): the static Coulomb hole of the
+        active lines (`static_coulomb_hole`), added to h_eff next to
+        Sigma_bar, and its trace subtracted from E_0. With Sigma_bar the
+        solver's instantaneous v_eff gives every active line its screened
+        exchange but not its Coulomb hole, which lies in the dropped
+        iG^A(W - W^A[v_eff]): W^A[v_eff] = W^A[W_r(0)] equals W only at
+        omega = 0. 'static' is that term's static (COHSEX,
+        fast-environment) limit, an approximation to it: it overshoots the
+        frequency-dependent term where the residual modes are slow
+        (docs/methods/downfolding.md). The frequency-dependent term, which
+        needs W_r(omega) on the active lines, is planned as a further
+        value and not built. The 'coh' diagnostic records it, one array per
+        spin channel like sigma_bar.
     sigma_energies: 'mf' | 'qp', the energies eps_t of the active orbitals
         at which Sigma_bar^E is evaluated (both forms, every route): the
         mean-field ones, or the run's G0W0 QP energies (low.qp, from
@@ -427,6 +442,12 @@ def downfold(low, active_space, screening='crpa', sigma=None,
     names = _diagnostic_names(diagnostics)
     screening = require_choice(screening, SCREENINGS, 'screening')
     sigma = _sigma_name(sigma)
+    coh = _coh_name(coh)
+    if coh is not None and sigma is None:
+        raise ValueError(
+            f"coh={coh!r} is the Coulomb hole that goes with the screened "
+            f"exchange of Sigma_bar (dc='hartree'); sigma=None builds none: "
+            f"pass sigma='srg' or 'averaged'.")
     sigma_energies = require_choice(sigma_energies, SIGMA_ENERGIES,
                                     'sigma_energies')
     if sigma_energies != 'mf' and sigma is None:
@@ -468,6 +489,11 @@ def downfold(low, active_space, screening='crpa', sigma=None,
         # decides whether their numbers are kept
         recorded.update({name: value for name, value in checks.items()
                          if name in names})
+    coh_blocks = None
+    if coh is not None:
+        coh_blocks = static_coulomb_hole(vt)
+        if 'coh' in names:
+            recorded['coh'] = _per_channel(list(coh_blocks))
     e_c_hybridization = 0.0
     if hybridization and rotated:
         e_c_hybridization = (hybridized_correlation_energy(
@@ -475,7 +501,29 @@ def downfold(low, active_space, screening='crpa', sigma=None,
     return DownfoldingTerms(
         vtilde=vt, sigma_bar=sigma_bar, e_c_full=low.e_c_full,
         e_c_active=e_c_active, dc=dc, diagnostics=recorded,
-        e_c_hybridization=e_c_hybridization)
+        e_c_hybridization=e_c_hybridization, coh=coh_blocks)
+
+
+def static_coulomb_hole(vtilde):
+    """The static Coulomb hole of the active lines, one (n_act, n_act)
+    array per spin channel: COH^s_tu = 1/2 sum_{p in A^s} vt^{ss}_(tp|pu),
+    symmetrized, from vtilde = (v,) or (aa, ab, bb) in chemist order
+    (spin.py); the opposite-spin block does not enter (G is diagonal in
+    spin).
+
+    It is the static limit of the dropped iG^A(W - W^A[v_eff]) on the
+    active lines: the symmetric time ordering of the static
+    W_r(0) - v = vtilde at equal times, 1/2 [G(0+) + G(0-)], gives the
+    occupation-independent half, the polaron shift of a particle in the
+    polarization it induces itself. The other half, -n_p, is the screened
+    exchange the solver's v_eff already holds.
+    """
+    same = (vtilde[0],) if len(vtilde) == 1 else (vtilde[0], vtilde[2])
+    out = []
+    for v in same:
+        a = 0.5 * np.einsum('tppu->tu', v)
+        out.append(0.5 * (a + a.T))
+    return tuple(out)
 
 
 def _refuse_qp_with_a_basis(sigma_energies):
@@ -2929,6 +2977,16 @@ def _sigma_name(sigma):
             pass
     raise ValueError(f"Unknown sigma={sigma!r}; choose one of "
                      + ', '.join(repr(s) for s in SIGMAS) + '.')
+
+
+def _coh_name(coh):
+    """None, or the COHS entry the string `coh` names (`require_choice`);
+    refused (ValueError) otherwise. None is kept apart, as for sigma."""
+    if coh is None:
+        return None
+    if isinstance(coh, str):
+        return require_choice(coh, COHS[1:], 'coh')
+    raise ValueError(f'coh={coh!r}: None or one of {COHS[1:]}.')
 
 
 def _diagnostic_names(diagnostics):

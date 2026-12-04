@@ -725,9 +725,10 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
     'active_core' and 'active_active', which `solve` takes to report <S^2>.
     Every term of energies is the total over both spins.
 
-    h_eff = f - t^DC (+ Sigma_bar) with f the Fock operator of the inactive
-    core, v_eff = v + vtilde with v the exact active integrals; the method
-    supplies vtilde, Sigma_bar, the correlation-energy pair and the
+    h_eff = f - t^DC (+ Sigma_bar + COH) with f the Fock operator of the
+    inactive core, v_eff = v + vtilde with v the exact active integrals; the
+    method supplies vtilde, Sigma_bar, the static Coulomb hole COH (method
+    'rpa', coh='static'), the correlation-energy pair and the
     double-counting mode. method_opts go to the method's `downfold`.
 
     numerics: None, or the Numerics of this build, resolved once by the
@@ -846,7 +847,7 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
         core = core_terms(mol, mf.get_hcore(), mo, spaces)
         dc = double_counting(terms, tuple(s.n_act_occ for s in spaces))
         h_eff = effective_one_body(core.fock, dc.hartree, dc.exchange,
-                                   dc.mode, terms.sigma_bar)
+                                   dc.mode, terms.sigma_bar, terms.coh)
         v_eff = effective_interaction(
             mol, tuple(c[:, s.act] for c, s in zip(mo, spaces)), terms.vtilde)
         energies = assemble_energies(mf.energy_nuc(), core, dc, terms)
@@ -889,6 +890,10 @@ def _check_terms(terms, method, unrestricted):
     blocks = [len(terms.vtilde)]
     if terms.sigma_bar is not None:
         blocks.append(len(terms.sigma_bar))
+    if terms.coh is not None and len(terms.coh) != (2 if unrestricted else 1):
+        raise ValueError(
+            f"method={method!r} returned {len(terms.coh)} Coulomb hole "
+            f"blocks; one per spin channel, like sigma_bar.")
     if blocks != ([3, 2] if unrestricted else [1, 1])[:len(blocks)]:
         raise ValueError(
             f"method={method!r} returned {len(terms.vtilde)} vtilde blocks"
