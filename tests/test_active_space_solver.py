@@ -294,3 +294,30 @@ def test_a_reused_out_holds_the_last_solve_alone():
     assert sorted(out) == ['e0', 'e_active', 'numerical_flags']
     assert out['e0'] == 0.0 and out['numerical_flags'] == []
     assert np.allclose(out['e0'] + out['e_active'], e, atol=1e-12)
+
+
+@pytest.mark.parametrize('nroots', [12, 14, 15])
+def test_many_roots_of_a_small_sector_are_exact(nroots):
+    """The penalized Davidson goes wrong when the roots asked approach the
+    states of the requested spin: a (2,5) space of ammonia aug-cc-pVDZ
+    (natural virtual orbitals, cRPA; ExcitationsBenchmark 2026-12-04) has
+    25 determinants at Ms = 0 and 15 singlets. 15 singlet roots gave root 4
+    at -0.480608 Eh (exact -0.425469) with <S^2> = 1.6e-4 and a spurious
+    root at 0.0; 14 gave root 1 at -1.023305 (exact -0.975798), <S^2> =
+    2.6e-4, and the same 0.0, with <S^2> = 0 where the check cannot see
+    it. A sector of at most FCI_DENSE_MAX determinants is now diagonalized
+    densely (the penalized operator column by column): the lowest roots
+    are the exact singlets, whatever their number."""
+    from pyscf import fci
+    from src.Base.numerics.constants import FCI_SPIN_PENALTY_SHIFT
+    d = np.load(os.path.join(os.path.dirname(__file__), 'data',
+                             'fci_many_roots_2e5o.npz'))
+    h1, eri, norb = d['h1'], d['eri'], int(d['norb'])
+    e_all, c_all = fci.direct_spin1.FCI().kernel(h1, eri, norb, (1, 1), nroots=25)
+    ss = np.array([fci.spin_op.spin_square(c, norb, (1, 1))[0] for c in c_all])
+    singlets = np.asarray(e_all)[np.abs(ss) < 1e-6]
+    assert len(singlets) == 15
+    e, v = PyscfFCISolver(spin_penalty=FCI_SPIN_PENALTY_SHIFT).roots(
+        h1, eri, norb, (1, 1), nroots=nroots, spin=0)
+    assert np.abs(np.asarray(e) - singlets[:nroots]).max() < 1e-9
+    assert max(abs(fci.spin_op.spin_square(x, norb, (1, 1))[0]) for x in v) < 1e-8

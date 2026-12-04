@@ -47,7 +47,8 @@ from src.Base.numerics.constants import (ACTIVE_SPACE_VERTEX_TOL,
                                          CC_ACTIVE_SCF_MAX_CYCLE,
                                          CC_ACTIVE_SCF_TOL, DMRG_BOND_DIM,
                                          DMRG_DAVIDSON_TOL, DMRG_N_SWEEPS,
-                                         DMRG_NOISE, FCI_CONV_TOL)
+                                         DMRG_NOISE, FCI_CONV_TOL,
+                                         FCI_DENSE_MAX)
 from src.EffectiveHamiltonian.solvers.determinants import (
     build_explicit_hamiltonian, spatial_to_spin_orbitals)
 
@@ -161,10 +162,36 @@ class PyscfFCISolver(ActiveSpaceSolver):
             raise ValueError('a Davidson solve needs a root count; the whole '
                              'spectrum comes from ExactDiagonalizationSolver')
         nelec = spin_sector(nelec, spin)
-        energies, vectors = self._engine(nelec, spin).kernel(
+        engine = self._engine(nelec, spin)
+        shape = sector_shape(norb, nelec)
+        if (self.spin_penalty is not None and spin is not None
+                and shape[0] * shape[1] <= FCI_DENSE_MAX):
+            return self._dense_roots(engine, h1, eri, norb, nelec, shape,
+                                     self._check_roots(nroots))
+        energies, vectors = engine.kernel(
             h1, eri, norb, nelec, ecore=0.0, nroots=self._check_roots(nroots))
         energies = np.atleast_1d(energies)
         return energies, [vectors] if np.ndim(vectors) == 2 else list(vectors)
+
+    @staticmethod
+    def _dense_roots(engine, h1, eri, norb, nelec, shape, nroots):
+        """The lowest nroots eigenpairs of the penalized engine's operator in
+        a small sector (at most FCI_DENSE_MAX determinants), built column by
+        column from its contract_2e and diagonalized exactly: the Davidson
+        went wrong when nroots approaches the states of the requested spin
+        (see FCI_DENSE_MAX)."""
+        n = shape[0] * shape[1]
+        h2e = engine.absorb_h1e(h1, eri, norb, nelec, 0.5)
+        H = np.empty((n, n))
+        unit = np.zeros(n)
+        for k in range(n):
+            unit[k] = 1.0
+            H[:, k] = np.asarray(engine.contract_2e(h2e, unit.reshape(shape),
+                                                    norb, nelec)).ravel()
+            unit[k] = 0.0
+        e, c = np.linalg.eigh(0.5 * (H + H.T))
+        m = min(nroots, n)
+        return e[:m], [c[:, k].reshape(shape) for k in range(m)]
 
     def rdms(self, vector, norb, nelec, spin=0):
         return fci.direct_spin1.make_rdm12(vector, norb, spin_sector(nelec, spin))

@@ -505,6 +505,14 @@ FCI_CONV_TOL = 1e-13
 FCI_SPIN_PENALTY_SHIFT = 5.0
 FCI_SPIN_SQUARE_TOL = 1e-6
 
+# A penalized FCI request (spin given) whose sector has at most this many
+# determinants is diagonalized densely, the penalized operator built column by
+# column: pyscf's Davidson returned wrong roots when the roots asked approach
+# the states of the requested spin (a (2,5) space, 25 determinants, 15
+# singlets: 14 or 15 singlet roots gave a root 0.05 Eh off and a spurious one
+# at 0.0, some with <S^2> = 0). 3000 determinants: a 72 MB matrix.
+FCI_DENSE_MAX = 3000
+
 # The active-space DMRG (block2): bond dimension, sweep count, the noise added
 # in the sweeps and the tolerance of its Davidson.
 DMRG_BOND_DIM = 500
