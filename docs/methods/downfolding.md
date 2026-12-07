@@ -233,7 +233,7 @@ for their sum:
 | `e_sigma_trace` | Tr[Sigma_bar gamma^A,0]; zero with `sigma=None` | - |
 | `e_coh_trace` | Tr[COH gamma^A,0] of the Coulomb hole added (`'static'` or `'dynamic'`); zero with `coh=None` | - |
 | `e_c_hybridization` | dE_c^A = E_c^{A,Delta}[v_eff] - E_c^A[v_eff], the change of the active space's RPA correlation energy when its orbitals are dressed by the coupling Delta folds ([E_0 with Delta](#e_0-with-delta)); 0.0, not computed, without a coupling (canonical orbitals, `delta=False`) and for `method='hf'` | - (in `e0` only) |
-| `e_singles` | the environment's singles energy, -g sum_{i in I, e in E_v} \|F~_ie\|^2 / (lam_e - lam_i), the second-order energy of the bare Fock operator's environment occupied-virtual block ([the bare coupling](#references-that-are-not-hf)); 0.0 without the bare coupling folded (`delta_coupling='rotation'`, `delta=False`, canonical orbitals), the square of the SCF residual on HF | + (in `e0` only) |
+| `e_singles` | the environment's singles energy, -g sum_{i in I, e in E_v} \|F~_ie\|^2 / (lam_e - lam_i), the second-order energy of the bare Fock operator's environment occupied-virtual block, its levels those of the bare Fock operator in the environment's occupied and virtual blocks (the semicanonical form, the leading term of the renormalized singles; RPA+SE's KS eigenvalues give a larger energy: -3.94e-3 against -2.75e-3 Eh for the whole of PBE water/6-31G) ([the bare coupling](#references-that-are-not-hf)); 0.0 without the bare coupling folded (`delta_coupling='rotation'`, `delta=False`, canonical orbitals); on HF only the square of the SCF residual, or of the fit error with a density-fitted mean field (below 1e-7 Eh) | + (in `e0` only) |
 
 Three properties give the sums per kind, `eh = e_hartree + e_hartree_dc`,
 `ex = e_exchange + e_exchange_dc + e_exchange_term` and
@@ -1156,7 +1156,7 @@ then split completely and counted once:
 |---|---|
 | active - active, F(A, A) | the CI (h_eff), exactly |
 | active - environment, all four blocks | Delta, for every state the ground state included |
-| environment - environment, F(I, E_v) | `energies.e_singles` in `e0`, the environment's singles energy (the RPA+SE term of the starting point) |
+| environment - environment, F(I, E_v) | `energies.e_singles` in `e0`, the environment's singles energy (the leading, semicanonical term of the starting point's renormalized singles) |
 
 `delta_blocks='same_kind'` folds the two same-kind blocks only, the coupling
 before the cross-kind ones; it exists to measure what they do. With
@@ -1168,7 +1168,11 @@ to the old one as the cross-kind rows vanish (diagonalized together, the
 old rows' evaluation energies would move with any cross-kind row, however
 small). On RHF those rows are the SCF residual (~1e-8 Eh on the tests'
 water): exact Loewdin moves within its convergence, D_SA by 2.4e-9 Eh,
-and the remainder within its Lanczos truncation (3.7e-8 Eh).
+and the remainder within its Lanczos truncation (3.7e-8 Eh). With a
+density-fitted mean field, as in DownfoldQuest, they are the fit error
+(~1e-5): on RHF formaldehyde/aug-cc-pVTZ CAN/NO exact Loewdin moved by up
+to 6.3e-5 eV and the remainder by 2e-4 to 7e-4 eV on its (flagged) states
+(review of 2026-12-07); `delta_blocks='same_kind'` reproduces the old rows.
 
 What stays out: F(I, E_v) inside Delta's propagator (Delta needs each
 environment level filled or empty; the higher-order cross terms, A -> E_v ->
