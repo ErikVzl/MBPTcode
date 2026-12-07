@@ -14,6 +14,10 @@ the pole sum of iG^A (W^R - v) over the residual modes and the active
 orbitals, minus the SEX the CI already holds (vt = -2 sum_n w w / Omega_n).
 Its fast-mode limit is coh='static', 1/2 sum_{p in A} vt_(tp|pu).
 """
+import os
+import pathlib
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -29,10 +33,9 @@ from src.EffectiveHamiltonian.orbital_basis import (OrbitalBasis,
                                                     natural_orbital_basis,
                                                     orbitals_source,
                                                     semicanonical_rotation)
-from tests.data.make_coh_none_static_5d5823b import PATH as NONE_STATIC_FROZEN
-from tests.data.make_coh_none_static_5d5823b import coh_none_static_snapshot
-from tests.data.make_sigma_e_5d5823b import PATH as SIGMA_E_FROZEN
-from tests.data.make_sigma_e_5d5823b import sigma_e_snapshot
+from tests.archived_tree import require_commit, unpack_commit
+from tests.coh_dynamic_snapshots import (coh_none_static_snapshot,
+                                         sigma_e_snapshot)
 from tests.downfolding_oracle import water
 from tests.gw_density_routes import mean_field as nh3_mean_field
 from tests.isdf_test_grid import g1_numerics
@@ -65,17 +68,49 @@ def wat():
     return rhf, run_low_level(rhf, method='rpa', df=False)
 
 
-def test_sigma_e_unchanged_since_5d5823b():
+REPO = pathlib.Path(__file__).resolve().parents[1]
+# the commit before coh='dynamic': what Sigma^E, coh=None and coh='static'
+# gave there is what they must still give
+BASE_COMMIT = '5d5823b71ab0fc43e8e3e708e0f42f482f68b63b'
+
+
+@pytest.fixture(scope='module')
+def base_snapshots(tmp_path_factory):
+    """tests/coh_dynamic_snapshots.py run on a `git archive` of
+    BASE_COMMIT, in a separate process on this machine (the same BLAS and
+    threads as the current code's snapshot it is compared with), as a dict
+    keyed 'sigma_e/...' and 'none_static/...'. Skipped where the tree has
+    no history (tests/archived_tree.py)."""
+    require_commit(REPO, BASE_COMMIT)
+    out = tmp_path_factory.mktemp('coh_dynamic_base')
+    unpack_commit(REPO, BASE_COMMIT, out.parent / f'{BASE_COMMIT}.tar', out)
+    script = out / 'coh_dynamic_snapshots.py'
+    script.write_text((REPO / 'tests' / 'coh_dynamic_snapshots.py').read_text())
+    npz = out / 'snapshots.npz'
+    env = dict(os.environ)
+    env.pop('PYTHONPATH', None)
+    proc = subprocess.run([sys.executable, str(script), str(npz)],
+                          cwd=str(out), capture_output=True, text=True,
+                          env=env)
+    assert proc.returncode == 0, proc.stderr
+    return dict(np.load(npz))
+
+
+def _equal_to_base(got, base, prefix):
+    keys = sorted(k[len(prefix):] for k in base if k.startswith(prefix))
+    assert sorted(got) == keys
+    for key, value in got.items():
+        assert np.array_equal(value, base[prefix + key],
+                              equal_nan=value.dtype.kind == 'f'), key
+
+
+def test_sigma_e_unchanged_since_5d5823b(base_snapshots):
     """Sigma_bar^E, pole_window, the 'sigma_poles' and 'sigma_continuation'
     records and the text of every warning, on casida and imagfrequency,
-    equal to the bit to what 5d5823b gave (tests/data/make_sigma_e_5d5823b.py):
-    the generalization of the checks and samples to other internal orbitals
-    leaves Sigma^E alone."""
-    ref = np.load(SIGMA_E_FROZEN)
-    got = sigma_e_snapshot()
-    assert sorted(got) == sorted(ref.files)
-    for key, value in got.items():
-        assert np.array_equal(value, ref[key], equal_nan=value.dtype.kind == 'f'), key
+    equal to the bit to what the same code gives at 5d5823b
+    (tests/coh_dynamic_snapshots.py): the generalization of the checks and
+    samples to other internal orbitals leaves Sigma^E alone."""
+    _equal_to_base(sigma_e_snapshot(), base_snapshots, 'sigma_e/')
 
 
 def test_active_window_is_the_active_levels_shifted_by_omega(wat):
@@ -204,16 +239,13 @@ def test_refusals(wat):
                sigma='averaged', coh='dynamic')
 
 
-def test_none_and_static_unchanged():
+def test_none_and_static_unchanged(base_snapshots):
     """Check 9: the builds with coh=None and coh='static' (casida crpa,
     crpa_ph, mrpa; imagfrequency crpa; srg and averaged) equal to the bit
-    what they were before coh='dynamic'
-    (tests/data/make_coh_none_static_5d5823b.py)."""
-    ref = np.load(NONE_STATIC_FROZEN)
-    got = coh_none_static_snapshot()
-    assert sorted(got) == sorted(ref.files)
-    for key, value in got.items():
-        assert np.array_equal(value, ref[key]), key
+    what the same code gives at 5d5823b, before coh='dynamic'
+    (tests/coh_dynamic_snapshots.py)."""
+    _equal_to_base(coh_none_static_snapshot(), base_snapshots,
+                   'none_static/')
 
 
 def test_e0_keeps_the_reference_energy(wat):
