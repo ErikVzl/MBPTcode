@@ -1626,11 +1626,13 @@ def _active_energies(low, chans, sigma_energies):
 class _PoleSum:
     """How Sigma_bar^E of one spin channel was evaluated on casida, what the
     checks read without building it again: w, the residues of W between
-    the active and the environment orbitals (`screened_residues`); eps_env
-    and occupied_env, the environment's energies and which of them are
-    occupied; omega, the RPA's excitation energies; srg_s, the s of the run
-    (applied by 'srg'); srg_inf, Sigma_bar at s = inf from the same block
-    loop (`_srg_pair`), the damping check's reference, for 'srg' at a
+    the active and the internal orbitals (`screened_residues`); eps_env
+    and occupied_env, the internal orbitals' energies and which of them are
+    occupied (the internal orbitals: the environment for Sigma^E, the
+    active orbitals for coh='dynamic', whose w and omega are those of the
+    residual RPA); omega, the RPA's excitation energies; srg_s, the s of
+    the run (applied by 'srg'); srg_inf, Sigma_bar at s = inf from the same
+    block loop (`_srg_pair`), the damping check's reference, for 'srg' at a
     finite s only (None otherwise)."""
     w: np.ndarray
     eps_env: np.ndarray
@@ -1881,27 +1883,34 @@ def averaged_self_energy(w, eps_t, eps_r, occupied_r, omega):
         return 0.5 * (half + half.T)
 
 
-def _sigma_continued(low, active_space, chans, sigma, eps_act):
+def _sigma_continued(low, active_space, chans, sigma, eps_act, internal=None,
+                     fit=None, factor_mask=None):
     """The `_SigmaE` of each channel on imagfrequency and space-time, a
     list: S^E on the Pade nodes of the run's numerics (`pade_nodes`, on the
     line mu + i w, mu the channel's own mid-gap in the run, of its
     canonical orbitals also when it is rotated, `_mid_gap`), fitted once
     per channel and evaluated at eps_act (`_evaluate_continued`). The two
     routes differ below this, in the samples
-    (`environment_self_energy_samples`)."""
+    (`environment_self_energy_samples`).
+
+    internal, fit, factor_mask: as for `_self_energy_samples` (None: the
+    environment of each channel and the full RPA's W, Sigma^E);
+    coh='dynamic' passes the active orbitals and W^R."""
     nodes = pade_nodes(numerics_or_default(low.numerics).quadrature)
-    samples = environment_self_energy_samples(low, active_space, nodes)
-    samples = [samples] if len(chans) == 1 else list(samples)
+    if internal is None:
+        internal = [c.active_space.env for c in chans]
+    samples = _self_energy_samples(low, chans, nodes, internal, fit,
+                                   factor_mask)
     out = []
-    for chan, sampled, e_act in zip(chans, samples, eps_act):
+    for chan, sampled, e_act, r in zip(chans, samples, eps_act, internal):
         z = _mid_gap(chan) + 1j * nodes
-        n, fit = chan.active_space.n_act, None
-        if n == 0 or len(chan.active_space.env) == 0:
+        n, fit_k = chan.active_space.n_act, None
+        if n == 0 or len(r) == 0:
             s_bar = np.zeros((n, n))
         else:
-            fit = pade_fit_elementwise(z, sampled, symmetric=True)
-            s_bar = _evaluate_continued(fit, e_act, sigma)
-        out.append(_SigmaE(s_bar, e_act, _Continued(z, sampled, fit)))
+            fit_k = pade_fit_elementwise(z, sampled, symmetric=True)
+            s_bar = _evaluate_continued(fit_k, e_act, sigma)
+        out.append(_SigmaE(s_bar, e_act, _Continued(z, sampled, fit_k)))
     return out
 
 
@@ -1946,35 +1955,54 @@ def environment_self_energy_samples(low, active_space, query_freqs):
             f"`environment_self_energy`, from the residues of W): use "
             f"mode='imagfrequency' or mode='space-time'.")
     chans = _channels(low, active_space)
+    return _per_channel(_self_energy_samples(
+        low, chans, query_freqs, [c.active_space.env for c in chans]))
+
+
+def _self_energy_samples(low, chans, query_freqs, internal, fit=None,
+                         factor_mask=None):
+    """The samples of `environment_self_energy_samples` with other internal
+    orbitals and another screened interaction, a list per channel of
+    (nquery, n_act, n_act) complex arrays: iG(W - v) on the active orbitals
+    with the internal orbital r over internal[s] (index arrays into each
+    channel's orbitals: the environment for Sigma^E, the active orbitals for
+    coh='dynamic'). imagfrequency and space-time.
+
+    fit: (points, W grid, poles) of the Lorentzian fit; None fetches the
+        full RPA's W (`_screening_grid`) and its poles, once and only when a
+        channel has active and internal orbitals.
+    factor_mask: None, or per channel an (n_act, n_r) bool array; the
+        factors b[:, t, r] where it is False are zero (the bare outer legs
+        of crpa_ph on non-ph pairs)."""
     query_freqs = np.atleast_1d(np.asarray(query_freqs, dtype=float))
-    # W and the fit's poles are fetched once, and only when a channel has
-    # active and environment orbitals
-    fit = None
-    if any(c.active_space.n_act and len(c.active_space.env) for c in chans):
+    if fit is None and any(c.active_space.n_act and len(r)
+                           for c, r in zip(chans, internal)):
         points, w_grid = _screening_grid(low)
         poles = screening_fit_grid(low.eps, low.nocc, low.numerics)[2]
         fit = (points, w_grid, poles)
     out = []
-    for chan in chans:
-        n, env = chan.active_space.n_act, chan.active_space.env
-        if n == 0 or len(env) == 0:
+    for k, (chan, r) in enumerate(zip(chans, internal)):
+        n = chan.active_space.n_act
+        if n == 0 or len(r) == 0:
             out.append(np.zeros((len(query_freqs), n, n), dtype=complex))
             continue
         mu = _mid_gap(chan)
         if low.mode == 'space-time':
             x, d = chan.collocation, low.cache['factors'][1]
-            x_act, x_env = x[:, chan.active_space.act], x[:, env]
+            x_act, x_r = x[:, chan.active_space.act], x[:, r]
             pairs = (x_act[:, :, None]
-                     * x_env[:, None, :]).reshape(len(x), -1)
-            b = (d.T @ pairs).reshape(d.shape[1], n, len(env))
+                     * x_r[:, None, :]).reshape(len(x), -1)
+            b = (d.T @ pairs).reshape(d.shape[1], n, len(r))
         elif chan.rotation is not None:
-            b = chan.rotated_factors[:, :, env]
+            b = chan.rotated_factors[:, :, r]
         else:
-            b = chan.factors[:, chan.active_space.act][:, :, env]
+            b = chan.factors[:, chan.active_space.act][:, :, r]
+        if factor_mask is not None:
+            b = np.where(factor_mask[k][None, :, :], b, 0.0)
         out.append(fitted_self_energy_matrix_imaginary_axis(
-            b, chan.eps[env] - mu, fit[0], fit[1], query_freqs, fit[2],
+            b, chan.eps[r] - mu, fit[0], fit[1], query_freqs, fit[2],
             GW_DENSITY_W_FIT_TIKHONOV))
-    return _per_channel(out)
+    return out
 
 
 def _evaluate_continued(fit, eps_act, sigma):
@@ -2162,27 +2190,72 @@ def pole_window(low, active_space):
     return _per_channel(_windows(low, _channels(low, active_space)))
 
 
-def _windows(low, chans):
+def _windows(low, chans, internal='env', omega_min=None):
     """`pole_window` of each spin channel, as a list. Omega_min is asked for
-    once for all of them, and not at all when no channel has an environment
-    orbital."""
-    om = None
-    if any(len(c.active_space.env_occ) or len(c.active_space.env_virt)
-           for c in chans):
+    once for all of them, and not at all when no channel has an internal
+    orbital.
+
+    internal: whose levels bound the window, 'env' (the environment's,
+        Sigma^E) or 'act' (the active orbitals', the intermediate states of
+        coh='dynamic'): (max eps of its occupied - Omega_min, min eps of its
+        virtual + Omega_min).
+    omega_min: the Omega_min to use; None asks `lowest_excitation`."""
+    if internal not in ('env', 'act'):
+        raise ValueError(f"internal={internal!r}: 'env' or 'act'")
+
+    def sides(space):
+        return ((space.env_occ, space.env_virt) if internal == 'env'
+                else (space.occ_active, space.virt_active))
+
+    om = omega_min
+    if om is None and any(len(o) or len(v) for o, v in
+                          (sides(c.active_space) for c in chans)):
         om = lowest_excitation(low)
     windows = []
     for chan in chans:
-        active_space, eps = chan.active_space, chan.eps
+        (occ, virt), eps = sides(chan.active_space), chan.eps
         lo, hi = -np.inf, np.inf
-        if om is not None and len(active_space.env_occ):
-            lo = float(eps[active_space.env_occ].max() - om)
-        if om is not None and len(active_space.env_virt):
-            hi = float(eps[active_space.env_virt].min() + om)
+        if om is not None and len(occ):
+            lo = float(eps[occ].max() - om)
+        if om is not None and len(virt):
+            hi = float(eps[virt].min() + om)
         windows.append((lo, hi))
     return windows
 
 
-def _warn_near_poles(low, chans, eps_act, settings, sigma, stacklevel):
+@dataclass(frozen=True)
+class _CheckTarget:
+    """What the checks of a static self-energy (`_check_sigma`) run on and
+    how their messages and records name it. The defaults are Sigma_bar^E's
+    (`_SIGMA_E`); coh='dynamic' runs the same checks on its own target.
+
+    internal, omega_min: the pole-free window (`_windows`).
+    term: the self-energy in the messages ('the environment self-energy');
+        symbol: its static matrix ('Sigma_bar^E'); short: the same in a
+        trailing clause ('Sigma_bar').
+    prefix: of the record names and the named flags ('sigma': 'sigma_poles',
+        'sigma_continuation', 'sigma_near_pole', 'sigma_srg_damping',
+        'sigma_continuation_spread').
+    continuation_margin: the margin off casida; None takes
+        settings.continuation_margin; margin_name names it in the messages.
+    continuation_note: what the near-pole warning says off casida about the
+        continuation's error there; None: Sigma^E's measurement."""
+    internal: str = 'env'
+    omega_min: Optional[float] = None
+    term: str = 'the environment self-energy'
+    symbol: str = 'Sigma_bar^E'
+    short: str = 'Sigma_bar'
+    prefix: str = 'sigma'
+    continuation_margin: Optional[float] = None
+    margin_name: str = 'continuation_margin'
+    continuation_note: Optional[str] = None
+
+
+_SIGMA_E = _CheckTarget()
+
+
+def _warn_near_poles(low, chans, eps_act, settings, sigma, stacklevel,
+                     target=_SIGMA_E):
     """Warn (SigmaNearPoleWarning, the named flag 'sigma_near_pole') of an
     active orbital whose energy is within the margin of an edge of
     `pole_window`, or outside it, in any spin channel (one warning, naming
@@ -2193,7 +2266,8 @@ def _warn_near_poles(low, chans, eps_act, settings, sigma, stacklevel):
     imagfrequency and space-time the larger of that and continuation_margin
     (the Pade continuation loses accuracy towards the poles), for both
     forms, pointing to casida. stacklevel: as for `flag`, counted from this
-    function."""
+    function. target: what is checked (`_CheckTarget`; the window, the
+    continuation margin, the names in the message and the flag)."""
     damped = settings.srg_s is not None
     s = settings.srg_s if damped else DOWNFOLDING_SRG_S
     margin = settings.pole_margin / np.sqrt(2.0 * s)
@@ -2201,12 +2275,16 @@ def _warn_near_poles(low, chans, eps_act, settings, sigma, stacklevel):
            if damped else
            f"pole_margin {settings.pole_margin:g} / sqrt(2 s) at the "
            f"default s = {s:g}, srg_s being None")
-    if low.mode != 'casida' and settings.continuation_margin > margin:
-        margin = settings.continuation_margin
-        why = (f"continuation_margin {margin:g} Ha, the distance beyond "
+    continuation = (settings.continuation_margin
+                    if target.continuation_margin is None
+                    else target.continuation_margin)
+    if low.mode != 'casida' and continuation > margin:
+        margin = continuation
+        why = (f"{target.margin_name} {margin:g} Ha, the distance beyond "
                f"which the Pade continuation from the imaginary axis is "
                f"accurate")
-    named, windows = [], _windows(low, chans)
+    named = []
+    windows = _windows(low, chans, target.internal, target.omega_min)
     for chan, (lo, hi), eps in zip(chans, windows, eps_act):
         act = chan.active_space.act
         dist = np.minimum(eps - lo, hi - eps)
@@ -2228,26 +2306,30 @@ def _warn_near_poles(low, chans, eps_act, settings, sigma, stacklevel):
                     f"by that pole; " + ("sigma='srg' is finite everywhere."
                                          if damped else f"use {cure}."))
         else:
+            note = target.continuation_note
+            if note is None:
+                note = ("its elements on these orbitals have been measured "
+                        "off by 1e-4 Ha at 0.16 Ha from the edge and by "
+                        "7e-4 Ha at 0.09 Ha (water)")
             what = (f"On mode={low.mode!r} it is continued from the imaginary "
                     f"axis without damping (s = inf) and loses accuracy "
-                    f"towards the poles: its elements on these orbitals have "
-                    f"been measured off by 1e-4 Ha at 0.16 Ha from the edge "
-                    f"and by 7e-4 Ha at 0.09 Ha (water), an error the "
-                    f"'sigma_continuation' check does not show. Where that "
-                    f"matters use mode='casida' with "
+                    f"towards the poles: {note}, an error the "
+                    f"'{target.prefix}_continuation' check does not show. "
+                    f"Where that matters use mode='casida' with "
                     + ("sigma='srg', finite everywhere." if damped
                        else f"{cure}."))
         flag(
-            'sigma_near_pole',
-            f"sigma={sigma!r}: active orbitals near a pole of the "
-            f"environment self-energy, {named}, within the margin "
+            f'{target.prefix}_near_pole',
+            f"sigma={sigma!r}: active orbitals near a pole of "
+            f"{target.term}, {named}, within the margin "
             f"{margin:.6f} Ha ({why}) of the pole-free "
             f"{_window_text(chans, windows)} or outside it (a negative "
-            f"distance). Sigma_bar^E is computed all the same. " + what,
+            f"distance). {target.symbol} is computed all the same. " + what,
             SigmaNearPoleWarning, stacklevel=stacklevel)
 
 
-def _check_sigma(low, chans, sigma, settings, sigmas, stacklevel):
+def _check_sigma(low, chans, sigma, settings, sigmas, stacklevel,
+                 target=_SIGMA_E):
     """Every check of Sigma_bar^E, in this order, for every entry point:
     the near-pole warning (`_warn_near_poles`; not for 'srg' at a finite s
     on casida, bounded near a pole), the refusal of a Sigma_bar that is not
@@ -2255,35 +2337,38 @@ def _check_sigma(low, chans, sigma, settings, sigmas, stacklevel):
     damping warning (`_sigma_poles`) and, off casida, the
     'sigma_continuation' record with the spread warning
     (`_sigma_continuation`). Returns those records by name. stacklevel:
-    where the warnings point, counted from this function."""
+    where the warnings point, counted from this function. target: what is
+    checked (`_CheckTarget`); its prefix names the records ('sigma_poles',
+    'sigma_continuation' for Sigma^E)."""
     if sigma == 'averaged' or low.mode != 'casida' or settings.srg_s is None:
         _warn_near_poles(low, chans, [s.eps_act for s in sigmas], settings,
-                         sigma, stacklevel + 1)
+                         sigma, stacklevel + 1, target)
     for chan, s in zip(chans, sigmas):
-        _require_finite(s.sigma_bar, chan, sigma)
-    checks = {'sigma_poles': _sigma_poles(low, chans, sigma, sigmas,
-                                          stacklevel + 1)}
+        _require_finite(s.sigma_bar, chan, sigma, target)
+    checks = {f'{target.prefix}_poles': _sigma_poles(
+        low, chans, sigma, sigmas, stacklevel + 1, target)}
     if low.mode != 'casida':
-        checks['sigma_continuation'] = _sigma_continuation(
-            low, chans, sigma, sigmas, stacklevel + 1)
+        checks[f'{target.prefix}_continuation'] = _sigma_continuation(
+            low, chans, sigma, sigmas, stacklevel + 1, target)
     return checks
 
 
-def _require_finite(sigma_bar, chan, sigma):
+def _require_finite(sigma_bar, chan, sigma, target=_SIGMA_E):
     """Refuse (FloatingPointError) a Sigma_bar of one spin channel with an
     element that is not finite, naming the orbital pairs (and their spin):
     an active orbital energy on a pole. Near a pole Sigma_bar is kept with a
-    warning (`_warn_near_poles`); this one cannot go into H_eff."""
+    warning (`_warn_near_poles`); this one cannot go into H_eff. target:
+    how the message names it (`_CheckTarget`)."""
     bad = np.argwhere(~np.isfinite(sigma_bar))
     if len(bad):
         act = chan.active_space.act
         named = ', '.join(f'({act[t]}, {act[u]})' for t, u in bad[:8])
         more = f' and {len(bad) - 8} more' if len(bad) > 8 else ''
         raise FloatingPointError(
-            f"sigma={sigma!r}: Sigma_bar^E is not finite at the elements "
+            f"sigma={sigma!r}: {target.symbol} is not finite at the elements "
             f"{named}{more} ({_orbital(chan)} pairs): an active orbital energy "
-            f"coincides with a pole of the environment self-energy, and "
-            f"such a Sigma_bar cannot go into H_eff. Use sigma='srg' on "
+            f"coincides with a pole of {target.term}, and "
+            f"such a {target.short} cannot go into H_eff. Use sigma='srg' on "
             f"mode='casida', which is finite everywhere, or move the orbital "
             f"out of the active space.")
 
@@ -2321,12 +2406,13 @@ def _continued_pole_weights(fit, eps_act):
     return 1.0 / (1.0 - np.einsum('ttt->t', step))
 
 
-def _sigma_poles(low, chans, sigma, sigmas, stacklevel):
+def _sigma_poles(low, chans, sigma, sigmas, stacklevel, target=_SIGMA_E):
     """The 'sigma_poles' record, and a SigmaDampingWarning (the
     named flag 'sigma_srg_damping') naming the active orbitals whose row of
     Sigma_bar the SRG damping moves by more than DOWNFOLDING_SRG_DAMPING_WARN.
     sigmas: the `_SigmaE` of each spin channel; stacklevel as for `flag`,
-    counted from this function.
+    counted from this function; target: what is checked (`_CheckTarget`:
+    its window, and its prefix and names in the flag and the message).
     For two channels window, pole_distance and z are pairs (alpha, beta);
     srg_s is the one s of both and srg_damping the largest over both.
 
@@ -2340,7 +2426,8 @@ def _sigma_poles(low, chans, sigma, sigmas, stacklevel):
     srg_damping: max |Sigma_bar_srg(s) - Sigma_bar_srg(inf)|; 0.0 when no
         finite s is applied.
     """
-    windows, distances, weights, named = _windows(low, chans), [], [], []
+    windows = _windows(low, chans, target.internal, target.omega_min)
+    distances, weights, named = [], [], []
     applied, damping = None, 0.0
     for chan, (lo, hi), s in zip(chans, windows, sigmas):
         act, eps, ev = chan.active_space.act, s.eps_act, s.evaluation
@@ -2362,13 +2449,13 @@ def _sigma_poles(low, chans, sigma, sigmas, stacklevel):
     if named:
         named = ', '.join(named)
         flag(
-            'sigma_srg_damping',
+            f'{target.prefix}_srg_damping',
             f"sigma='srg': the SRG damping (s = {applied:g}) changes "
-            f"Sigma_bar^E by up to {damping:.2e} Ha on the active {named}"
+            f"{target.symbol} by up to {damping:.2e} Ha on the active {named}"
             f", within a few 1/sqrt(2 s) = {1 / np.sqrt(2 * applied):.4f}"
-            f" Ha of a pole of the environment self-energy (pole-free "
-            f"{_window_text(chans, windows)}); Sigma_bar depends on srg_s "
-            f"there.", SigmaDampingWarning, stacklevel=stacklevel)
+            f" Ha of a pole of {target.term} (pole-free "
+            f"{_window_text(chans, windows)}); {target.short} depends on "
+            f"srg_s there.", SigmaDampingWarning, stacklevel=stacklevel)
     return {'window': _per_channel(windows),
             'pole_distance': _per_channel(distances),
             'z': _per_channel(weights), 'srg_s': applied,
@@ -2389,7 +2476,8 @@ def continuation_spread(z, samples, eps_act, sigma):
     return np.abs(even - odd)
 
 
-def _sigma_continuation(low, chans, sigma, sigmas, stacklevel):
+def _sigma_continuation(low, chans, sigma, sigmas, stacklevel,
+                        target=_SIGMA_E):
     """The 'sigma_continuation' record: `continuation_spread` on
     the nodes Sigma_bar was continued from, and a SigmaContinuationWarning
     (the named flag 'sigma_continuation_spread') naming the elements (as
@@ -2397,7 +2485,8 @@ def _sigma_continuation(low, chans, sigma, sigmas, stacklevel):
     an environment. sigmas: the `_SigmaE` of each spin channel; for two
     channels the record is the pair (alpha, beta) and the warning names the
     spin of each element. stacklevel as for `flag`, counted from this
-    function."""
+    function. target: the prefix of the flag and the names in the message
+    (`_CheckTarget`)."""
     spreads, named = [], []
     for chan, s in zip(chans, sigmas):
         n, act = chan.active_space.n_act, chan.active_space.act
@@ -2414,13 +2503,14 @@ def _sigma_continuation(low, chans, sigma, sigmas, stacklevel):
     if named:
         named = ', '.join(named)
         flag(
-            'sigma_continuation_spread',
-            f"sigma={sigma!r} on mode={low.mode!r}: two Pade fits of the "
-            f"environment self-energy on the even and the odd nodes differ "
+            f'{target.prefix}_continuation_spread',
+            f"sigma={sigma!r} on mode={low.mode!r}: two Pade fits of "
+            f"{target.term} on the even and the odd nodes differ "
             f"by more than {DOWNFOLDING_SIGMA_CONTINUATION_WARN:g} Ha at the "
-            f"elements {named} (orbital pairs, Ha); the continued Sigma_bar^E "
-            f"there is uncertain. More nodes (numerics.quadrature.npade) or "
-            f"mode='casida' avoid the continuation.",
+            f"elements {named} (orbital pairs, Ha); the continued "
+            f"{target.symbol} there is uncertain. More nodes "
+            f"(numerics.quadrature.npade) or mode='casida' avoid the "
+            f"continuation.",
             SigmaContinuationWarning, stacklevel=stacklevel)
     return _per_channel(spreads)
 

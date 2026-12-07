@@ -22,6 +22,8 @@ import pytest
 from src.EffectiveHamiltonian.Downfolding import run_low_level
 from src.EffectiveHamiltonian.Downfolding.methods import rpa
 from src.EffectiveHamiltonian.active_space import ActiveSpace
+from tests.data.make_sigma_e_5d5823b import PATH as SIGMA_E_FROZEN
+from tests.data.make_sigma_e_5d5823b import sigma_e_snapshot
 from tests.downfolding_oracle import water
 
 
@@ -33,6 +35,36 @@ def _quiet(f, *args, **kwargs):
 
 def _space(rhf):
     return ActiveSpace.from_indices(len(rhf.mo_energy), 5, [2, 4], [5, 7])
+
+
+@pytest.fixture(scope='module')
+def wat():
+    rhf = water()
+    return rhf, run_low_level(rhf, method='rpa', df=False)
+
+
+def test_sigma_e_unchanged_since_5d5823b():
+    """Sigma_bar^E, pole_window, the 'sigma_poles' and 'sigma_continuation'
+    records and the text of every warning, on casida and imagfrequency,
+    equal to the bit to what 5d5823b gave (tests/data/make_sigma_e_5d5823b.py):
+    the generalization of the checks and samples to other internal orbitals
+    leaves Sigma^E alone."""
+    ref = np.load(SIGMA_E_FROZEN)
+    got = sigma_e_snapshot()
+    assert sorted(got) == sorted(ref.files)
+    for key, value in got.items():
+        assert np.array_equal(value, ref[key], equal_nan=value.dtype.kind == 'f'), key
+
+
+def test_active_window_is_the_active_levels_shifted_by_omega(wat):
+    """With the active orbitals as the internal ones (coh='dynamic') the
+    pole-free window is (max eps_{A_occ} - Omega_min, min eps_{A_vir} +
+    Omega_min), at the Omega_min given."""
+    rhf, low = wat
+    chans = rpa._channels(low, _space(rhf))
+    (lo, hi), = rpa._windows(low, chans, internal='act', omega_min=0.3)
+    eps = low.eps
+    assert lo == eps[[2, 4]].max() - 0.3 and hi == eps[[5, 7]].min() + 0.3
 
 
 @pytest.mark.parametrize('df', [False, True])
