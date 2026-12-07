@@ -17,20 +17,29 @@ import os
 import pathlib
 import subprocess
 import sys
+import warnings
+from dataclasses import replace
 
 import numpy as np
 import pytest
 from pyscf import dft
 from pyscf.scf.hf import get_jk
 
+from src.Base.numerical_flags import collecting
 from src.Base.numerics.constants import DOWNFOLDING_DELTA_CONV
-from src.EffectiveHamiltonian.Downfolding import run_low_level
+from src.EffectiveHamiltonian.Downfolding import (build_effective_hamiltonian,
+                                                  run_low_level)
 from src.EffectiveHamiltonian.Downfolding.hybridization import (
-    COUPLING_BLOCKS, SAME_KIND_BLOCKS, fock_coupling)
+    COUPLING_BLOCKS, SAME_KIND_BLOCKS, attachment_moment, fock_coupling,
+    removal_moment, state_averaged_delta)
 from src.EffectiveHamiltonian.orbital_basis import semicanonical_rotation
+from src.EffectiveHamiltonian.solvers.backends import PyscfFCISolver
+from src.EffectiveHamiltonian.solvers.dynamic_backends import LowdinSolver
+from src.EffectiveHamiltonian.solvers.solve import SolveRequest, static_states
 from tests.archived_tree import require_commit, unpack_commit
 from tests.fock_coupling_snapshots import case_snapshot
-from tests.no_downfolding import no_space, water
+from tests.no_downfolding import no_space, pq_spectrum, water
+from tests.test_downfolding_no_hole import _integrals, _state
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 BASE_COMMIT = 'e08c37a7946827a0e89edd96a2c0b6173675d5b7'
@@ -83,7 +92,10 @@ def test_rhf_bare_changes_only_at_the_residual(base_snapshots):
     (Brillouin holds to convergence; water's rows ~1e-8 Eh, its orbital
     gradient 2e-8), so nothing but them changes: with the same-kind blocks
     alone every array is the base's to the bit, and with all four the
-    static Hamiltonian is too, D_SA moves within 1e-10 Eh, exact Loewdin
+    static Hamiltonian is too, D_SA moves first order in the residual rows
+    (its new occupied-virtual elements, b_o b_v / dE: 2.4e-9 Eh, below
+    1e-7; continuous because each kind keeps its own evaluation energies),
+    its constant within 1e-10 Eh, exact Loewdin
     within its convergence (it stops when a step moves E by less than
     DOWNFOLDING_DELTA_CONV, 1e-8 Eh: the tiny rows change its iteration
     path, not its fixed point), and the remainder within its Lanczos
@@ -97,7 +109,7 @@ def test_rhf_bare_changes_only_at_the_residual(base_snapshots):
     got = case_snapshot('hf_bare')
     for key, tol in (('e_active_lowdin', DOWNFOLDING_DELTA_CONV),
                      ('e_active_remainder', 1e-7), ('e0', 1e-10),
-                     ('dsa_d', 1e-10), ('dsa_c', 1e-10)):
+                     ('dsa_d', 1e-7), ('dsa_c', 1e-10)):
         diff = np.abs(got[key] - base_snapshots['hf_bare/' + key]).max()
         print(f'RHF bare, all blocks against the base: {key} {diff:.1e}')
         assert diff < tol, key
@@ -212,3 +224,183 @@ def test_unrestricted_rows_per_spin(lows):
             assert np.abs(got @ got.T - want @ want.T).max() < 1e-6, name
     total = sum(c.e_singles for c in per_spin)
     assert abs(total - ref.e_singles) < 1e-8
+
+
+# ------------------------------------------------ D_SA over all of A (T3)
+
+EV = 27.211386245988
+
+
+@pytest.fixture(scope='module')
+def h_all(lows):
+    """PBE water NO CAS(4,4), both blocks rotated, the bare coupling with
+    all four blocks (the default since the cross-kind blocks)."""
+    low = lows['pbe']
+    return build_effective_hamiltonian(
+        low, no_space(low, 2, 2, rotate_occupied=True), screening='crpa',
+        delta_coupling='bare')
+
+
+def _states(h, nroots):
+    """(static states, their spin-summed (dm1, dm2)) of the record."""
+    st = static_states('pyscf_fci', SolveRequest(
+        h.g_eff, h.space['n_orbs'], h.space['n_elec_active'],
+        spin_free=True, nroots=nroots, spin=None))
+    rdms = [st.engine.rdms(v, st.norb, st.sector, spin=None)
+            for v in st.vectors]
+    return st, rdms
+
+
+def _side(gamma, m1, b, lam, k):
+    """One widened side of D_SA by its formula (`state_averaged_delta`),
+    every direction kept: the occupied (first k) and the virtual orbitals
+    each diagonalized on their own, Omega = n^-1/2 V^T M1 V n^-1/2 =
+    U w U^T per kind, then D' = 1/2 [Delta'(w_k) + Delta'(w_l)] over the
+    orbitals of both kinds."""
+    cols, ws = [], []
+    for grp in (np.arange(k), np.arange(k, len(gamma))):
+        g, m = gamma[np.ix_(grp, grp)], m1[np.ix_(grp, grp)]
+        n, v = np.linalg.eigh(0.5 * (g + g.T))
+        assert np.all(n > 1e-3)
+        s = v / np.sqrt(n)
+        w, u = np.linalg.eigh(0.5 * (s.T @ m @ s + (s.T @ m @ s).T))
+        full = np.zeros((len(gamma), len(grp)))
+        full[grp] = v @ u
+        cols.append(full)
+        ws.append(w)
+    orbitals, w = np.hstack(cols), np.concatenate(ws)
+    bp = orbitals.T @ b
+
+    def delta(x):
+        return (bp / (x - lam)) @ bp.T
+
+    d = 0.5 * np.array([[delta(w[k])[k, l] + delta(w[l])[k, l]
+                         for l in range(len(w))] for k in range(len(w))])
+    return orbitals @ d @ orbitals.T
+
+
+def test_widened_dsa_has_occupied_virtual_elements(h_all):
+    """With the cross-kind rows each side covers all of A, so D_SA has
+    elements between the active occupied and virtual orbitals; the
+    constant is the hole part's alone, -g tr(D_hole)."""
+    cp = h_all.hybridization
+    st, rdms = _states(h_all, 3)
+    d, c = state_averaged_delta(st.h1, st.eri, cp, rdms, h_all.numerics)
+    d_h, c_h = state_averaged_delta(
+        st.h1, st.eri, replace(cp, b_particle=np.zeros_like(cp.b_particle)),
+        rdms, h_all.numerics)
+    k = cp.n_act_occ
+    print(f'D_SA occupied-virtual block, all blocks: {np.abs(d[:k, k:]).max():.2e}')
+    assert np.abs(d[:k, k:]).max() > 1e-6
+    assert np.abs(d - d.T).max() < 1e-15
+    assert c_h == c != 0.0
+    assert c == pytest.approx(-2.0 * np.trace(d_h), abs=1e-14)
+
+
+def test_widened_dsa_matches_its_formula(h_all):
+    """Both sides on all of A: the particle side from the averaged dm1 and
+    removal moment, the hole side from 2 - dm1 and the attachment moment,
+    summed."""
+    cp = h_all.hybridization
+    st, rdms = _states(h_all, 3)
+    d, c = state_averaged_delta(st.h1, st.eri, cp, rdms, h_all.numerics)
+    n = len(cp.eps_active)
+    dm1s = [dm1 for dm1, _ in rdms]
+    part = _side(np.mean(dm1s, axis=0),
+                 np.mean([removal_moment(st.h1, st.eri, *r) for r in rdms], axis=0),
+                 cp.b_particle, cp.lam_virtual, cp.n_act_occ)
+    hole = _side(np.mean([2.0 * np.eye(n) - x for x in dm1s], axis=0),
+                 np.mean([attachment_moment(st.h1, st.eri, *r) for r in rdms],
+                         axis=0),
+                 cp.b_hole, cp.lam_occupied, cp.n_act_occ)
+    print(f'D_SA against its formula, all of A: {np.abs(d - part - hole).max():.1e}')
+    assert np.abs(d - part - hole).max() < 1e-12
+    assert c == pytest.approx(-2.0 * np.trace(hole), abs=1e-14)
+
+
+def test_lowdin_with_all_blocks_is_the_pq_spectrum(h_all):
+    """Exact Loewdin with every block is the explicit P + Q spectrum of the
+    same sides, and differs from it with the same-kind rows only: the
+    cross-kind blocks are in the dynamic backends' sectors."""
+    h1, eri = _integrals(h_all)
+    engine = PyscfFCISolver()
+    E, V = engine.roots(h1, eri, 4, (2, 2), nroots=3, spin=None)
+    sides = h_all.hybridization.sides()
+    assert [kind for kind, _, _, _ in sides] == ['particle', 'hole']
+    res = LowdinSolver(engine, sides).refine(h1, eri, 4, (2, 2), E, V)
+    e, w = pq_spectrum(h1, eri, 4, (2, 2), sides)
+    for x in res.energies:
+        j = np.argmin(abs(e - x))
+        assert abs(e[j] - x) < 1e-8 and w[j] > 0.5
+    k = h_all.hybridization.n_act_occ
+    same = [(kind, s, lam, np.where(np.arange(len(b))[:, None] < k,
+                                    b if kind == 'hole' else 0.0,
+                                    b if kind == 'particle' else 0.0))
+            for kind, s, lam, b in sides]
+    old = LowdinSolver(engine, same).refine(h1, eri, 4, (2, 2), E, V)
+    print(f'Loewdin, all blocks minus same-kind: '
+          f'{np.round((res.energies - old.energies) * EV, 5)} eV')
+    assert np.abs(res.energies - old.energies).max() > 1e-6
+
+
+def _remainder_error(h):
+    """{static state: sa_remainder minus exact Loewdin (eV)} of the lowest
+    three states, and the states flagged 'delta_remainder_large'."""
+    prepared = h.prepare_delta(((3, None),))
+    out, flags = {}, []
+    with collecting(flags), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        er = prepared.solve('pyscf_fci', delta_method='sa_remainder',
+                            nroots=3, out=out)
+        el = h.solve('pyscf_fci', delta_method='lowdin', nroots=3)
+    flagged = {_state(f['message']) for f in flags
+               if f['flag'] == 'delta_remainder_large'}
+    return ({int(s): (er[i] - el[i]) * EV
+             for i, s in enumerate(out['static_index'])}, flagged)
+
+
+def test_sa_remainder_keeps_its_accuracy_with_all_blocks(lows):
+    """The widened D_SA does not degrade the remainder method: on every
+    root unflagged with either coupling, its error against exact Loewdin
+    moves by less than 0.01 eV between the same-kind and all four blocks
+    (water/6-31G PBE, canonical occupied NO CAS(4,4): measured 0.042 ->
+    0.047 eV on the ground state, whose own error, 0.04 eV with a 0.1 eV
+    correction, already misses the 0.01 eV bar unflagged on the old
+    coupling; both-rotated spaces have every root flagged)."""
+    low = lows['pbe']
+    space = no_space(low, 2, 2)
+    err = {}
+    for blocks in (SAME_KIND_BLOCKS, COUPLING_BLOCKS):
+        err[blocks] = _remainder_error(build_effective_hamiltonian(
+            low, space, screening='crpa', delta_coupling='bare',
+            _blocks=blocks))
+    (same, f_same), (every, f_every) = err[SAME_KIND_BLOCKS], err[COUPLING_BLOCKS]
+    print(f'sa_remainder minus Loewdin (eV), same-kind {same}, all {every}; '
+          f'flagged {sorted(f_same)}, {sorted(f_every)}')
+    compared = [s for s in every if s in same and s not in f_same | f_every]
+    assert compared
+    for s in compared:
+        assert abs(every[s] - same[s]) < 0.01, s
+
+
+def test_widened_sides_without_active_occupied(lows):
+    """No active occupied orbital (a (0e, 2o) space) with the bare coupling:
+    the hole side exists through 'i_av' alone (an electron enters the
+    active virtuals from I), so D_SA is its hole block with its constant;
+    with the same-kind blocks there is no hole side and D_SA is zero (no
+    electron to remove for the particle side)."""
+    low = lows['pbe']
+    space = no_space(low, 0, 2, rotate_occupied=True)
+    h = {b: build_effective_hamiltonian(low, space, screening='crpa',
+                                        delta_coupling='bare', _blocks=b)
+         for b in (COUPLING_BLOCKS, SAME_KIND_BLOCKS)}
+    every, same = h[COUPLING_BLOCKS], h[SAME_KIND_BLOCKS]
+    assert [s[0] for s in every.hybridization.sides()] == ['particle', 'hole']
+    assert [s[0] for s in same.hybridization.sides()] == ['particle']
+    st, rdms = _states(every, 1)
+    d, c = state_averaged_delta(st.h1, st.eri, every.hybridization, rdms,
+                                every.numerics)
+    assert np.abs(d).max() > 1e-6 and c == pytest.approx(-2.0 * np.trace(d), abs=1e-14)
+    d0, c0 = state_averaged_delta(st.h1, st.eri, same.hybridization, rdms,
+                                  same.numerics)
+    assert c0 == 0.0 and np.array_equal(d0, np.zeros((2, 2)))

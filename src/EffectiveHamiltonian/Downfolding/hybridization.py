@@ -396,8 +396,9 @@ def state_averaged_delta(h1, eri, coupling, rdms, numerics):
     (pyscf's convention, `removal_moment`); numerics: a `Numerics` (None:
     the defaults).
 
-    Each side is built on its own active orbitals from a state-averaged
-    occupation gamma and first moment M1:
+    Each side is built on its active orbitals (its own kind, or all of A
+    with cross-kind rows, below) from a state-averaged occupation gamma and
+    first moment M1:
 
     - particle side, the active virtual orbitals: gamma the averaged dm1,
       M1 the averaged `removal_moment`, b = b_particle, lam = lam_virtual;
@@ -418,24 +419,42 @@ def state_averaged_delta(h1, eri, coupling, rdms, numerics):
         D'_kl = 1/2 [Delta'_kl(w_k) + Delta'_kl(w_l)],
         Delta'_kl(x) = sum_e b'_ke b'_le / (x - lam_e),
 
-    and D = (V_r U) D' (V_r U)^T on that side's block, zero between the
-    active occupied and the active virtual orbitals. D is added to h, and
-    c = -g tr(D_hole), the constant of the hole part (`static_mf_delta`),
-    to the energy; c = 0 without a hole side. A side whose coupling is
-    zero (b_hole for canonical occupied orbitals, or no active orbital of
-    its kind) gives a zero block. No state at all is refused
-    (ValueError)."""
+    and D = (V_r U) D' (V_r U)^T on that side's block. A side with a
+    cross-kind row (the particle side's active occupied rows 'ao_ev', the
+    hole side's active virtual rows 'i_av', spec 2026-12-07-fock-coupling)
+    is built on all of A instead of its own orbitals: its occupied and its
+    virtual part each diagonalized on their own (V_r U zero outside each
+    part, w the removal or attachment energies of that kind), and D' over
+    the kept orbitals of both, so that D has elements between the active
+    occupied and virtual orbitals (the second-order mixing through the
+    environment) and tends to the old D as the cross-kind rows vanish
+    (diagonalized together, every row's energies would move with the
+    smallest cross-kind row: on RHF those rows are the SCF residual); the
+    two sides' blocks add. Without cross-kind rows
+    each side keeps its own orbitals and D is zero between the active
+    occupied and the active virtual ones. D is added to h, and c = -g
+    tr(D_hole), the constant of the hole part (`static_mf_delta`; the hole
+    operator's normal ordering holds on any rows), to the energy; c = 0
+    without a hole side. A side whose coupling is zero (b_hole for canonical
+    occupied orbitals with 'rotation', or no active orbital with a row)
+    gives a zero block. No state at all is refused (ValueError)."""
     if not rdms:
         raise ValueError('state_averaged_delta needs at least one state.')
     floor = numerics_or_default(numerics).downfolding.delta_occupation_floor
     g = spin_weight((coupling,))
-    n_act = len(coupling.eps_active)
-    sides = ((np.arange(coupling.n_act_occ, n_act), coupling.b_particle,
-              coupling.lam_virtual,
+    n_act, n_occ = len(coupling.eps_active), coupling.n_act_occ
+    every = np.arange(n_act)
+    # each side on its own orbitals, widened to all of A when it has a
+    # cross-kind row (particle: an active occupied row, 'ao_ev'; hole: an
+    # active virtual one, 'i_av'), so that without them D is the old one
+    particle = (every if np.any(np.asarray(coupling.b_particle)[:n_occ])
+                else np.arange(n_occ, n_act))
+    hole = (every if np.any(np.asarray(coupling.b_hole)[n_occ:])
+            else np.arange(n_occ))
+    sides = ((particle, coupling.b_particle, coupling.lam_virtual,
               lambda dm1, idx: np.asarray(dm1)[np.ix_(idx, idx)],
               removal_moment),
-             (np.arange(coupling.n_act_occ), coupling.b_hole,
-              coupling.lam_occupied,
+             (hole, coupling.b_hole, coupling.lam_occupied,
               lambda dm1, idx: (g * np.eye(len(idx))
                                 - np.asarray(dm1)[np.ix_(idx, idx)]),
               attachment_moment))
@@ -449,27 +468,68 @@ def state_averaged_delta(h1, eri, coupling, rdms, numerics):
                             axis=0)
             m1 = np.mean([moment(h1, eri, dm1, dm2)[np.ix_(idx, idx)]
                           for dm1, dm2 in rdms], axis=0)
+            # the removal (attachment) orbitals and energies per kind: a
+            # widened side diagonalizes its occupied and its virtual part
+            # apart, so that each row is evaluated at the energies of its
+            # own kind and D tends to the old one as the cross-kind rows
+            # vanish (diagonalized together, the old rows' energies would
+            # change by any cross-kind row, however small)
+            groups = ([np.arange(n_occ), np.arange(n_occ, n_act)]
+                      if len(idx) == n_act and 0 < n_occ < n_act
+                      else [np.arange(len(idx))])
             block = _averaged_block(gamma, m1, b,
-                                    np.asarray(lam, dtype=float), floor)
-        d[np.ix_(idx, idx)] = block
+                                    np.asarray(lam, dtype=float), floor,
+                                    groups)
+        # the two sides overlap once widened: their blocks add
+        d[np.ix_(idx, idx)] += block
         blocks.append(block)
     c = -g * float(np.trace(blocks[1]))
     return d, c
 
 
-def _averaged_block(gamma, m1, b, lam, floor):
-    """The block of D_SA of one side (`state_averaged_delta`): gamma and m1
-    the state-averaged occupation and first moment on that side's active
-    orbitals, b (n, n_levels) its coupling on them, lam its levels; the
-    directions of gamma with occupation at or below `floor` dropped."""
+def _removal_orbitals(gamma, m1, floor):
+    """(orbitals, w) of one group of a side of D_SA: the eigenvectors of
+    gamma with occupation above `floor`, V_r, and Omega = n^-1/2 V_r^T M1
+    V_r n^-1/2 = U diag(w) U^T; orbitals = V_r U. None without a kept
+    direction."""
     occupation, v = np.linalg.eigh(0.5 * (gamma + gamma.T))
     kept = occupation > floor
     if not np.any(kept):
-        return np.zeros((len(b), len(b)))
+        return None
     v_r = v[:, kept]
     scale = 1.0 / np.sqrt(occupation[kept])
     omega = scale[:, None] * (v_r.T @ m1 @ v_r) * scale[None, :]
     w, u = np.linalg.eigh(0.5 * (omega + omega.T))
-    orbitals = v_r @ u
+    return v_r @ u, w
+
+
+def _averaged_block(gamma, m1, b, lam, floor, groups=None):
+    """The block of D_SA of one side (`state_averaged_delta`): gamma and m1
+    the state-averaged occupation and first moment on that side's active
+    orbitals, b (n, n_levels) its coupling on them, lam its levels; the
+    directions of gamma with occupation at or below `floor` dropped.
+    groups (index arrays into the side's orbitals, default all of them in
+    one): each is diagonalized on its own (`_removal_orbitals`), its
+    orbitals zero outside it, and D' = 1/2 [Delta'(w_k) + Delta'(w_l)] is
+    taken over the kept orbitals of every group together."""
+    n = len(b)
+    parts = []
+    for grp in ([np.arange(n)] if groups is None else groups):
+        got = _removal_orbitals(gamma[np.ix_(grp, grp)], m1[np.ix_(grp, grp)],
+                                floor)
+        if got is None:
+            continue
+        o, w = got
+        if len(grp) == n:
+            parts.append((o, w))
+        else:
+            full = np.zeros((n, o.shape[1]))
+            full[grp] = o
+            parts.append((full, w))
+    if not parts:
+        return np.zeros((n, n))
+    orbitals = (parts[0][0] if len(parts) == 1
+                else np.hstack([o for o, _ in parts]))
+    w = parts[0][1] if len(parts) == 1 else np.concatenate([w for _, w in parts])
     d_prime = _static_block(orbitals.T @ b, lam, w)
     return orbitals @ d_prime @ orbitals.T
