@@ -17,7 +17,7 @@ from pyscf.scf.hf import get_jk
 from src.EffectiveHamiltonian.Downfolding import (build_effective_hamiltonian,
                                                   run_low_level)
 from src.EffectiveHamiltonian.Downfolding.hybridization import (
-    COUPLING_BLOCKS, COUPLINGS, fock_coupling)
+    COUPLING_BLOCKS, COUPLINGS, SAME_KIND_BLOCKS, fock_coupling)
 from src.EffectiveHamiltonian.active_space import ActiveSpace
 from src.EffectiveHamiltonian.orbital_basis import (OrbitalBasis,
                                                     orbitals_source,
@@ -59,9 +59,11 @@ def _identity_space(mf, occ, vir):
 
 
 def test_bare_blocks_are_the_bare_fock_operator(mfs, lows):
+    """The two same-kind blocks (the cross-kind ones, folded by default
+    since the complete coupling, are tests/test_downfolding_fock_coupling.py)."""
     mf = mfs['pbe']
     space = no_space(lows['pbe'], 2, 3, rotate_occupied=True)
-    c, F = _both(mf, space)
+    c, F = _both(mf, space, blocks=SAME_KIND_BLOCKS)
     rot, bare = c['rotation'], c['bare']
     k = space.n_act_occ
     sides = ((bare.b_particle[k:], space.virt_active, space.env_virt),

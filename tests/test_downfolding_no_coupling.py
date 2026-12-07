@@ -95,7 +95,7 @@ def test_zero_for_canonical_orbitals(mfs, xc):
         assert c.b_particle.shape == (5, norb - 7)
         assert c.b_hole.shape == (5, 2)
         assert np.all(c.b_particle == 0.0) and np.all(c.b_hole == 0.0)
-        assert c.norms == {'av_ev': 0.0, 'ao_i': 0.0}
+        assert c.norms == {name: 0.0 for name in COUPLING_BLOCKS}
 
 
 @pytest.mark.parametrize('xc', ['hf', 'pbe'])
@@ -115,13 +115,15 @@ def test_blocks_are_the_rotated_orbital_energies(mfs, lows, xc):
         u_a, u_e = T[block, act], T[block, env]
         want = u_a.T @ e @ u_e @ u_e.T @ e @ u_a
         assert np.abs(b @ b.T - want).max() < 1e-9
-    # the other rows of each block are zero
+    # the other rows of each block are zero: the cross-kind blocks of the
+    # rotation's F_s vanish by construction
     assert np.all(c.b_particle[:k] == 0.0) and np.all(c.b_hole[k:] == 0.0)
     assert c.norms['av_ev'] == pytest.approx(np.linalg.norm(c.b_particle),
                                              abs=1e-12)
     assert c.norms['ao_i'] == pytest.approx(np.linalg.norm(c.b_hole),
                                             abs=1e-12)
-    assert min(c.norms.values()) > 1e-3
+    assert min(c.norms['av_ev'], c.norms['ao_i']) > 1e-3
+    assert c.norms['ao_ev'] == c.norms['i_av'] == 0.0
     # a block not asked for is zeroed; its norm is reported all the same
     only = fock_coupling(mf, mf.mo_coeff @ T, T, eps, space,
                          blocks=('av_ev',))
@@ -191,7 +193,7 @@ def test_everything_active_has_no_environment(lows, low_hf):
     assert c.b_particle.shape == (norb, 0) and c.lam_virtual.shape == (0,)
     assert c.b_hole.shape == (norb, 0) and c.lam_occupied.shape == (0,)
     assert c.eps_active.shape == (norb,)
-    assert c.norms == {'av_ev': 0.0, 'ao_i': 0.0}
+    assert c.norms == {name: 0.0 for name in COUPLING_BLOCKS}
     assert c.left_out == {name: 0.0 for name in LEFT_OUT}
 
 

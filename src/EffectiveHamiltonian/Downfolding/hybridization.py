@@ -21,24 +21,38 @@ Fock operator on a reference that is not HF, is not folded between active
 and environment orbitals (spec 6e); its norms are reported.
 
 That is the default, coupling='rotation'. coupling='bare' folds the blocks of
-the bare Fock operator itself instead, B_p = F(A_v, E_v) U_E and B_h =
-F(A_o, I) U_I: the rotation and X together, so that the coupling, the levels
-lam and the active one-body part (the core Fock operator, h_eff) all come
-from the one operator F. On HF the two are the same (with exact integrals; a
-density-fitted HF differs by its fit error). On a reference that is not HF,
+the bare Fock operator itself instead: the rotation and X together, so that
+the coupling, the levels lam and the active one-body part (the core Fock
+operator, h_eff) all come from the one operator F. On HF the two are the
+same (with exact integrals; a density-fitted HF differs by its fit error,
+and a converged one by its SCF residual). On a reference that is not HF,
 'bare' is not zero for canonical orbitals: X couples them too, and a space
 that should fold it takes an orbital basis (the identity rotation for
-canonical orbitals). The occupied-virtual blocks of X ('ao_ev', 'i_av',
-'i_ev') are left out either way, and the correlation part <t|Sigma_c|e>
-everywhere.
+canonical orbitals).
+
+With 'bare' every active row has a coupling on both sides (spec
+2026-12-07-fock-coupling): the particle side folds F(A, E_v) U_E, the
+same-kind block 'av_ev' F(A_v, E_v) and the cross-kind 'ao_ev' F(A_o, E_v);
+the hole side F(A, I) U_I, 'ao_i' F(A_o, I) and 'i_av' F(A_v, I). The
+cross-kind blocks of F_s are zero by construction (a rotation keeps occupied
+and virtual orbitals apart), so with 'rotation' they fold nothing. The
+environment's own occupied-virtual block F(I, E_v) ('i_ev') stays out of
+Delta (its levels must be filled or empty): it is part of the starting
+point, and its second-order energy, the environment's singles energy
+
+    e_singles = -g sum_{i in I, e in E_v} |F~_ie|^2 / (lam_e - lam_i),
+    F~ = U_I^T F(I, E_v) U_E,
+
+goes into E_0 (`Coupling.e_singles`, with 'bare' only). The correlation part
+<t|Sigma_c|e> is left out everywhere.
 
 Delta itself is energy dependent, Delta_tu(w) = sum_e b_te b_ue / (w - lam_e)
 (particle side) + sum_i b_ti b_ui / (w - lam_i) (hole side), and is solved by
 the dynamic backends of solvers/dynamic_backends.py. Both sides are folded
-whenever their coupling is nonzero (`DEFAULT_BLOCKS`): the hole side exists
-only for a rotated occupied block (`rotate_occupied=True`) with at least one
-active occupied orbital, and for canonical occupied orbitals B_h is exactly
-zero. Its two static forms live here: a one-body matrix D added to h, and a
+whenever their coupling is nonzero (`DEFAULT_BLOCKS`): with 'rotation' the
+hole side exists only for a rotated occupied block (`rotate_occupied=True`)
+with at least one active occupied orbital, and for canonical occupied
+orbitals B_h is exactly zero. Its two static forms live here: a one-body matrix D added to h, and a
 constant c added to the energy, D_tu = 1/2 [Delta_tu(w_t) + Delta_tu(w_u)]
 at one energy per orbital, each side on its own orbitals (the particle side
 on the active virtual, the hole side on the active occupied ones):
@@ -69,10 +83,23 @@ from src.Base.utils.choices import require_choice
 
 from .spin import spin_weight
 
-#: the two blocks a rotation inside the occupied and inside the virtual
-#: space can create: active virtual - environment virtual (particle side) and
-#: active occupied - inactive occupied (hole side)
-COUPLING_BLOCKS = ('av_ev', 'ao_i')
+#: the active-environment blocks of the coupling: the same-kind ones a
+#: rotation inside the occupied and inside the virtual space can create,
+#: active virtual - environment virtual ('av_ev', particle side) and active
+#: occupied - inactive occupied ('ao_i', hole side), and the cross-kind ones
+#: of the bare Fock operator of a reference that is not HF, active occupied -
+#: environment virtual ('ao_ev', particle side) and inactive occupied - active
+#: virtual ('i_av', hole side)
+COUPLING_BLOCKS = ('av_ev', 'ao_i', 'ao_ev', 'i_av')
+
+#: the two same-kind blocks only, the coupling before the cross-kind blocks
+#: (delta_blocks='same_kind'): kept to measure what the cross-kind ones do
+SAME_KIND_BLOCKS = ('av_ev', 'ao_i')
+
+#: the rows of each block: (side, rows), rows 'occupied' (the first
+#: n_act_occ) or 'virtual' (the rest)
+_BLOCK_ROWS = {'av_ev': ('particle', 'virtual'), 'ao_ev': ('particle', 'occupied'),
+               'ao_i': ('hole', 'occupied'), 'i_av': ('hole', 'virtual')}
 
 #: the operators the coupling may be taken from (`fock_coupling`): the
 #: reference's own operator in the rotated basis, F_s = T^T diag(eps) T (the
@@ -80,10 +107,12 @@ COUPLING_BLOCKS = ('av_ev', 'ao_i')
 #: X = Sigma_x - v_xc between active and environment orbitals)
 COUPLINGS = ('rotation', 'bare')
 
-#: the blocks Delta folds: both, so that Delta folds every block whose
-#: coupling the E_0 term e_c_hybridization contains (spec 6b). A block whose
-#: coupling is zero (the hole block of canonical occupied orbitals) gives no
-#: side (`Coupling.sides`)
+#: the blocks Delta folds: all four, every active-environment block of the
+#: operator the coupling is taken from. With 'rotation' these are the blocks
+#: whose coupling the E_0 term e_c_hybridization contains (spec 6b; the
+#: cross-kind ones are zero there); with 'bare' the partition of F's one-body
+#: part is complete (spec 2026-12-07-fock-coupling). A side whose rows are
+#: all zero gives no side (`Coupling.sides`)
 DEFAULT_BLOCKS = COUPLING_BLOCKS
 
 #: the static forms of Delta: a one-body D added to h and a constant, solved
@@ -119,21 +148,24 @@ class Coupling:
     """The Fock coupling of one spin channel between its active and its
     environment orbitals, in the semicanonical basis of its active space.
 
-    b_particle: (n_act, n_ev), F_s(A, E_v) U_E: nonzero on the active
-        virtual rows only. Rows follow `space.act` (occupied first).
+    b_particle: (n_act, n_ev), the coupling's F(A, E_v) U_E: the active
+        virtual rows the block 'av_ev', the active occupied rows 'ao_ev'
+        (zero with 'rotation', whose F_s has no cross-kind blocks). Rows
+        follow `space.act` (occupied first).
     lam_virtual: (n_ev,), the levels of the environment virtual orbitals,
         eigenvalues of the bare Fock operator F(E_v, E_v).
-    b_hole: (n_act, n_i), F_s(A, I) U_I: nonzero on the active occupied
-        rows only.
+    b_hole: (n_act, n_i), F(A, I) U_I: the active occupied rows 'ao_i', the
+        active virtual rows 'i_av'.
     lam_occupied: (n_i,), eigenvalues of F(I, I).
     eps_active: (n_act,), diag F(A, A).
     norms: {name: Frobenius norm} of each block of COUPLING_BLOCKS, whether
         folded or not.
     left_out: {name: Frobenius norm} of X = F - F_s between active and
-        environment orbitals ('av_ev', 'ao_i') and between occupied and
-        virtual ones ('ao_ev', 'i_av', 'i_ev'): what Delta does not fold.
-        Zero for an HF mean field with exact integrals; the size of the fit
-        error on a density-fitted HF one.
+        environment orbitals ('av_ev', 'ao_i', 'ao_ev', 'i_av') and between
+        the environment's occupied and virtual ones ('i_ev'): what Delta
+        does not fold (0.0 for every block folded with 'bare'). Zero for an
+        HF mean field with exact integrals (to its SCF residual); the size
+        of the fit error on a density-fitted HF one.
     blocks: the blocks folded; the rows of a block not in `blocks` are zero.
     n_act_occ: the number of active occupied orbitals (the first rows).
     coupling: the operator b is taken from (COUPLINGS): 'rotation', F_s,
@@ -143,6 +175,11 @@ class Coupling:
         constant. Set by `DownfoldedHamiltonian.prepare_delta`, which
         returns a copy of the record with it. The remainder method
         'sa_remainder' reads it too: its static states are those of h + D.
+    e_singles: the environment's singles energy, -g sum_{i, e} |F~_ie|^2 /
+        (lam_e - lam_i) with F~ = U_I^T F(I, E_v) U_E and g the channel's
+        spin weight (2 restricted, 1 per spin): the second-order energy of
+        the block 'i_ev' that Delta does not fold. With 'bare' only (0.0
+        with 'rotation', which folds none of X); a constant of E_0.
     """
     b_particle: np.ndarray
     lam_virtual: np.ndarray
@@ -155,6 +192,7 @@ class Coupling:
     n_act_occ: int
     d_sa: Optional[tuple] = None
     coupling: str = 'rotation'
+    e_singles: float = 0.0
 
     def sides(self):
         """The coupling as plain data for the dynamic backends of the
@@ -166,19 +204,19 @@ class Coupling:
         has no coupling, its column e paired with lam[e]. sigma is None: the
         Coupling of a restricted reference is one channel and each of its
         sides serves both spins (a per-spin coupling would name its spin, 0
-        or 1, when Delta exists for two channels). Only the blocks folded
-        (`blocks`, both by default) appear, particle first, and a side whose
-        b is identically zero is left out, so that no sector is built for
-        it: the hole side of canonical occupied orbitals (b_hole exactly
-        zero) or of a space without active occupied orbitals, the particle
-        side of a space without active virtual ones. No side at all means
-        no Delta."""
+        or 1, when Delta exists for two channels). A side appears when one of
+        its blocks is folded (`blocks`; particle 'av_ev', 'ao_ev', hole
+        'ao_i', 'i_av'), particle first, and a side whose b is identically
+        zero is left out, so that no sector is built for it: with 'rotation'
+        the hole side of canonical occupied orbitals (b_hole exactly zero)
+        or of a space without active occupied orbitals, the particle side
+        of a space without active virtual ones. No side at all means no
+        Delta."""
         out = []
-        for name, kind, lam, b in (('av_ev', 'particle', self.lam_virtual,
-                                    self.b_particle),
-                                   ('ao_i', 'hole', self.lam_occupied,
-                                    self.b_hole)):
-            if name in self.blocks and np.any(b):
+        for kind, lam, b in (('particle', self.lam_virtual, self.b_particle),
+                             ('hole', self.lam_occupied, self.b_hole)):
+            folded = any(_BLOCK_ROWS[name][0] == kind for name in self.blocks)
+            if folded and np.any(b):
                 out.append((kind, None, lam, b))
         return out
 
@@ -195,16 +233,21 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
     s (0 alpha, 1 beta) of an unrestricted one from (D_a, D_b) =
     mf.make_rdm1() as h0 + J[D_a + D_b] - K[D_s] (spec 6c). An unrestricted
     reference without `spin`, or a restricted one with it, is refused
-    (ValueError). `blocks` is a subset of COUPLING_BLOCKS; the other block
-    is zeroed, its norm reported.
+    (ValueError). `blocks` is a subset of COUPLING_BLOCKS (all four by
+    default); the rows of a block not in it are zeroed, its norm reported.
+    Rows: b_particle's active virtual rows 'av_ev' and active occupied rows
+    'ao_ev', b_hole's active occupied rows 'ao_i' and active virtual rows
+    'i_av'.
 
     coupling (COUPLINGS; either spelling, `require_choice`): 'rotation', the
-    default, takes b from F_s, the rotation only; 'bare' takes it from F,
-    the rotation and X = F - F_s together. The levels lam are those of F
-    either way. `left_out` holds the norms of X that Delta does not fold:
-    every block with 'rotation'; with 'bare' the blocks it folds (those of
-    `blocks`, 'av_ev' and 'ao_i' by default) are 0.0, and the
-    occupied-virtual blocks remain."""
+    default, takes b from F_s, the rotation only (its cross-kind blocks are
+    zero); 'bare' takes it from F, the rotation and X = F - F_s together.
+    The levels lam are those of F either way. `left_out` holds the norms of
+    X that Delta does not fold: every block with 'rotation'; with 'bare' the
+    blocks it folds are 0.0, and the environment's own occupied-virtual
+    block 'i_ev' remains. With 'bare', `e_singles` is that block's
+    second-order energy (`Coupling.e_singles`), g = 2 for a restricted
+    reference and 1 per spin channel; 0.0 with 'rotation'."""
     unrestricted = isinstance(mf, scf.uhf.UHF)
     if unrestricted and spin not in (0, 1):
         raise ValueError(
@@ -241,23 +284,34 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
     source = F_s if coupling == 'rotation' else F
     b_particle = np.zeros((len(act), len(ev)))
     b_particle[n_occ:] = sub(source, av, ev) @ u_e
+    b_particle[:n_occ] = sub(source, ao, ev) @ u_e
     b_hole = np.zeros((len(act), len(i)))
     b_hole[:n_occ] = sub(source, ao, i) @ u_i
-    norms = {'av_ev': float(np.linalg.norm(b_particle)),
-             'ao_i': float(np.linalg.norm(b_hole))}
-    if 'av_ev' not in blocks:
-        b_particle[:] = 0.0
-    if 'ao_i' not in blocks:
-        b_hole[:] = 0.0
+    b_hole[n_occ:] = sub(source, av, i) @ u_i
+    side = {'particle': b_particle, 'hole': b_hole}
+    rows = {'occupied': slice(None, n_occ), 'virtual': slice(n_occ, None)}
+    norms = {name: float(np.linalg.norm(side[s][rows[r]]))
+             for name, (s, r) in ((n, _BLOCK_ROWS[n]) for n in COUPLING_BLOCKS)}
+    for name in COUPLING_BLOCKS:
+        if name not in blocks:
+            s, r = _BLOCK_ROWS[name]
+            side[s][rows[r]] = 0.0
     folded_x = tuple(blocks) if coupling == 'bare' else ()
     left_out = {name: 0.0 if name in folded_x
                 else float(np.linalg.norm(sub(X, r, c)))
                 for name, (r, c) in (('av_ev', (av, ev)), ('ao_i', (ao, i)),
                                      ('ao_ev', (ao, ev)), ('i_av', (i, av)),
                                      ('i_ev', (i, ev)))}
+    e_singles = 0.0
+    if coupling == 'bare' and len(i) and len(ev):
+        ft = u_i.T @ sub(F, i, ev) @ u_e
+        g = 1 if unrestricted else 2
+        e_singles = -g * float(np.sum(
+            ft ** 2 / (lam_virtual[None, :] - lam_occupied[:, None])))
     return Coupling(b_particle, lam_virtual, b_hole, lam_occupied,
                     np.diag(sub(F, act, act)).copy(), norms, left_out,
-                    tuple(blocks), n_occ, coupling=coupling)
+                    tuple(blocks), n_occ, coupling=coupling,
+                    e_singles=e_singles)
 
 
 def removal_moment(h1, eri, dm1, dm2):
