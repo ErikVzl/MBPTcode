@@ -448,7 +448,8 @@ def test_coupling_per_spin(tight_uhf, uks, uks_nh):
                 assert err < 1e-9
             assert np.all(c.b_particle[:k] == 0.0)
             assert np.all(c.b_hole[k:] == 0.0)
-            assert min(c.norms.values()) > 1e-3
+            assert min(c.norms['av_ev'], c.norms['ao_i']) > 1e-3
+            assert c.norms['ao_ev'] == c.norms['i_av'] == 0.0
             mo = ref.mo_coeff[s] @ T
             F = _bare_fock(ref, mo, s)
             ev, i = space.env_virt, space.env_occ
