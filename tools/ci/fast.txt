@@ -77,6 +77,8 @@ pytest test_docs_parallel_example.py
 pytest test_df_check.py
 pytest test_df_ladder.py
 pytest test_downfolded_seeds.py
+pytest test_downfolding_coh.py
+pytest test_downfolding_coh_dynamic.py
 pytest test_downfolding_energy.py
 pytest test_downfolding_layout.py
 pytest test_downfolding_one_body.py
@@ -87,6 +89,7 @@ pytest test_downfolding_no_layer.py
 pytest test_downfolding_no_screening.py
 pytest test_downfolding_no_sigma.py
 pytest test_downfolding_no_coupling.py
+pytest test_downfolding_no_bare_coupling.py
 pytest test_downfolding_no_energy.py
 pytest test_downfolding_no_two_channels.py
 pytest test_downfolding_no_delta_dense.py
@@ -270,6 +273,7 @@ pytest test_solvent_mean_field.py
 pytest test_solvent_screening.py
 pytest test_ground_state_cavity_check.py
 pytest test_sop_fits_over_ranks.py
+pytest test_space_time_low_rank.py
 pytest test_space_time_shared_kernel.py
 pytest test_spin_adapt.py
 pytest test_spin_orbit.py
