@@ -19,6 +19,8 @@ import warnings
 import numpy as np
 import pytest
 
+from src.Base.numerics.constants import DOWNFOLDING_CONTINUATION_MARGIN
+from src.Base.numerics.numerics import DownfoldingNumerics, Numerics
 from src.EffectiveHamiltonian.Downfolding import (build_effective_hamiltonian,
                                                   run_low_level)
 from src.EffectiveHamiltonian.Downfolding.methods import rpa
@@ -272,3 +274,148 @@ def test_qp_energies_are_used():
                              'averaged', None) + _sex(vt, 2)
     assert np.abs(t.coh[0] - 0.5 * (want + want.T)).max() < 1e-12
     assert np.abs(t.coh[0] - mf.coh[0]).max() > 1e-6
+
+
+# ------------------------------------------------ imagfrequency (Task 5)
+
+@pytest.fixture(scope='module')
+def wat_df():
+    """Water/6-31G on casida and imagfrequency, density fitted alike."""
+    mf = water()
+    return (mf, run_low_level(mf, method='rpa', mode='casida'),
+            run_low_level(mf, method='rpa', mode='imagfrequency'))
+
+
+def _b(low, space, **kw):
+    return _quiet(rpa.downfold, low, space, coh='dynamic', **kw).coh[0]
+
+
+def _inside():
+    """Water/6-31G (3, 4 | 5, 6): every active orbital inside B's
+    pole-free window by 0.86 Ha or more (the residual Omega_min 0.96 Ha),
+    far beyond the continuation margin."""
+    return ActiveSpace.from_indices(13, 5, [3, 4], [5, 6])
+
+
+@pytest.mark.parametrize('sigma', ['averaged', 'srg'])
+def test_imagfrequency_matches_casida(wat_df, sigma):
+    """Check 3: on the same three-index object, B from W^R(i w) sampled and
+    continued (imagfrequency) equals B from the residual modes (casida), at
+    s = inf, to the Sigma^E route's target 1e-4 Eh per element, on the
+    orbitals inside B's pole-free window by more than the continuation
+    margin; also for a space without an active ph pair (W^R = W) and one
+    whose environment has no virtual orbital left. Outside the window
+    (water's orbital 7 in (2, 4 | 5, 7), 0.056 Ha beyond its edge; most
+    virtuals of the third space) the continuation cannot follow B, which
+    the near-pole warning says."""
+    mf, cas, imf = wat_df
+    inf = Numerics(downfolding={'srg_s': None})
+    for space in (_inside(), _space(mf),
+                  ActiveSpace.from_indices(13, 5, [3, 4], []),
+                  ActiveSpace.from_indices(13, 5, [4], list(range(5, 13)))):
+        ref = _quiet(rpa.downfold, cas, space, sigma=sigma, coh='dynamic',
+                     numerics=inf, diagnostics=('coh_poles',))
+        inner = (ref.diagnostics['coh_poles']['pole_distance']
+                 > DOWNFOLDING_CONTINUATION_MARGIN)
+        assert inner.sum() >= 2
+        want = ref.coh[0][np.ix_(inner, inner)]
+        got = _b(imf, space, sigma=sigma, numerics=inf)[np.ix_(inner, inner)]
+        assert np.abs(want).max() > 1e-3
+        assert np.abs(got - want).max() < 1e-4
+
+
+def test_woodbury_equals_dyson_canonical(wat_df):
+    """Check 4: W^R by the Woodbury update of the cached W and by a Dyson
+    step on the residual pairs' chi0 agree to rounding on every grid point,
+    and give the same B (the continuation amplifies their rounding
+    difference to below 1e-10 on an inside space)."""
+    mf, _, imf = wat_df
+    dyson = Numerics(downfolding={'coh_wr': 'dyson'})
+    for space in (_space(mf), _inside()):
+        chans = rpa._channels(imf, space)
+        _, a = rpa._residual_screening_grid(imf, chans)
+        _, b = rpa._residual_screening_grid(rpa._with_settings(imf, dyson),
+                                            chans)
+        assert np.abs(a - b).max() < 1e-12
+    a = _b(imf, _inside(), sigma='averaged')
+    b = _b(imf, _inside(), sigma='averaged', numerics=dyson)
+    assert np.abs(a - b).max() < 1e-10
+
+
+def test_active_bubble_factors_at_zero_are_the_static_bubble(wat_df):
+    mf, _, imf = wat_df
+    chans = rpa._channels(imf, _space(mf))
+    l, s = rpa._active_bubble_factors(imf, chans, 0.0)
+    want = rpa.active_polarizability_static(imf, _space(mf))
+    assert np.abs(l @ s @ l.T - want).max() < 1e-12
+
+
+def test_coh_numerics_settings():
+    """numerics.downfolding.coh_wr ('woodbury' by default, or 'dyson') and
+    coh_continuation_margin (Sigma^E's continuation margin until B's own is
+    measured; non-negative)."""
+    assert DownfoldingNumerics().coh_wr == 'woodbury'
+    with pytest.raises(ValueError, match="'woodbury' or 'dyson'"):
+        DownfoldingNumerics(coh_wr='exact')
+    assert (DownfoldingNumerics().coh_continuation_margin
+            == DOWNFOLDING_CONTINUATION_MARGIN)
+    with pytest.raises(ValueError, match='coh_continuation_margin'):
+        DownfoldingNumerics(coh_continuation_margin=-0.1)
+
+
+def test_residual_lowest_excitation_matches_casida(wat_df):
+    """The residual RPA's lowest root on imagfrequency, by the Lanczos of
+    `lowest_excitation` on the residual pairs, equals the residual modes'
+    lowest on casida, and lies above the full RPA's."""
+    mf, cas, imf = wat_df
+    want = rpa._residual_modes(cas, rpa._channels(cas, _space(mf))).omega[0]
+    got = rpa.residual_lowest_excitation(imf, rpa._channels(imf, _space(mf)))
+    assert abs(got - want) < 1e-10
+    assert got >= rpa.lowest_excitation(imf)
+
+
+def _texts(caught, what):
+    return sorted(str(w.message) for w in caught if what in str(w.message))
+
+
+def test_b_has_its_own_continuation_margin(wat_df):
+    """On imagfrequency the near-pole check of B takes
+    coh_continuation_margin, not Sigma^E's continuation_margin: on a space
+    inside B's window (0.86 Ha or more from its edge) no Coulomb-hole
+    warning comes at the default; at coh_continuation_margin = 1 Ha it does,
+    and Sigma^E's warnings are the same in both runs. The record names the
+    residual Omega_min found by iteration and the W^R path."""
+    mf, _, imf = wat_df
+    runs = {}
+    for margin in (None, 1.0):
+        numerics = (None if margin is None else
+                    Numerics(downfolding={'coh_continuation_margin': margin}))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            t = rpa.downfold(imf, _inside(), sigma='averaged', coh='dynamic',
+                             numerics=numerics, diagnostics=('coh_poles',))
+        runs[margin] = (t, caught)
+    assert _texts(runs[None][1], 'Coulomb hole of the active lines') == []
+    assert _texts(runs[1.0][1], 'Coulomb hole of the active lines')
+    assert (_texts(runs[None][1], 'environment self-energy')
+            == _texts(runs[1.0][1], 'environment self-energy'))
+    rec = runs[None][0].diagnostics['coh_poles']
+    assert rec['omega_min_source'] == 'residual modes (iterative)'
+    assert rec['wr'] == 'woodbury'
+    assert np.all(rec['pole_distance'] > 0.8)
+
+
+def test_degenerate_orbitals_keep_their_degeneracy():
+    """Review focus 4: NH3's degenerate e pairs (orbitals 2, 3 and 6, 7,
+    degenerate to 4e-8 Eh) active on imagfrequency, both components of
+    each: B keeps the degeneracy (one Pade fit per element) and equals
+    casida's."""
+    mf = nh3_mean_field('HF')
+    low = run_low_level(mf, method='rpa', mode='imagfrequency')
+    cas = run_low_level(mf, method='rpa', mode='casida')
+    eps = mf.mo_energy
+    assert abs(eps[2] - eps[3]) < 1e-6 and abs(eps[6] - eps[7]) < 1e-6
+    space = ActiveSpace.from_indices(len(eps), 5, [2, 3, 4], [5, 6, 7])
+    b = _b(low, space, sigma='averaged')
+    assert abs(b[0, 0] - b[1, 1]) < 1e-6 and abs(b[4, 4] - b[5, 5]) < 1e-6
+    assert np.abs(b - _b(cas, space, sigma='averaged')).max() < 1e-4

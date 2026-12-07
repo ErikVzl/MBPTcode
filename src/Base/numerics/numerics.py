@@ -57,6 +57,8 @@ from src.Base.numerics.constants import (BSE_ADJOINTS, BSE_DAVIDSON_CONV_TOL,
                                          DEFAULT_BROADENING_ETA,
                                          DEFAULT_NPADE, DEFAULT_TAU_TARGET,
                                          DOWNFOLDING_CONTINUATION_MARGIN,
+                                         DOWNFOLDING_COH_CONTINUATION_MARGIN,
+                                         DOWNFOLDING_COH_WR,
                                          DOWNFOLDING_DELTA_CONV,
                                          DOWNFOLDING_DELTA_DEGENERATE,
                                          DOWNFOLDING_DELTA_LANCZOS_DEPTH,
@@ -563,7 +565,11 @@ class DownfoldingNumerics:
     routes (imagfrequency, space-time), where both forms are continued from
     the imaginary axis and warn within max(pole_margin/sqrt(2 s),
     continuation_margin). The margins decide the warning alone
-    (SigmaNearPoleWarning); Sigma_bar is computed either way. no_cut_warn:
+    (SigmaNearPoleWarning); Sigma_bar is computed either way.
+    coh_continuation_margin, Hartree, the same for the Coulomb hole of the
+    active lines (coh='dynamic', `dynamic_coulomb_hole`) on the numerical
+    routes; coh_wr, how it builds the residual W^R(i w): 'woodbury' (from
+    the cached W) or 'dyson' (the reference). no_cut_warn:
     the cut of an active space through a rotated block of its orbital basis
     (`ActiveSpace.require_no_degenerate_cut`) between an active and an
     environment orbital whose occupations differ by less than this runs
@@ -643,6 +649,8 @@ class DownfoldingNumerics:
     srg_s: Optional[float] = DOWNFOLDING_SRG_S
     pole_margin: float = DOWNFOLDING_POLE_MARGIN
     continuation_margin: float = DOWNFOLDING_CONTINUATION_MARGIN
+    coh_continuation_margin: float = DOWNFOLDING_COH_CONTINUATION_MARGIN
+    coh_wr: str = DOWNFOLDING_COH_WR
     no_cut_warn: float = DOWNFOLDING_NO_CUT_WARN
     delta_pole_warn: float = DOWNFOLDING_DELTA_POLE_WARN
     delta_conv: float = DOWNFOLDING_DELTA_CONV
@@ -667,6 +675,13 @@ class DownfoldingNumerics:
             raise ValueError(f'continuation_margin='
                              f'{self.continuation_margin!r}: a non-negative '
                              'distance, Hartree')
+        if not self.coh_continuation_margin >= 0:
+            raise ValueError(f'coh_continuation_margin='
+                             f'{self.coh_continuation_margin!r}: a '
+                             'non-negative distance, Hartree')
+        if self.coh_wr not in ('woodbury', 'dyson'):
+            raise ValueError(f"coh_wr={self.coh_wr!r}: 'woodbury' or "
+                             "'dyson'")
         if not self.no_cut_warn >= 0:
             raise ValueError(f'no_cut_warn={self.no_cut_warn!r}: a '
                              'non-negative difference of two occupations')

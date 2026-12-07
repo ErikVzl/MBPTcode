@@ -88,8 +88,8 @@ from src.SingleReference.LinearResponse.rpa_energy import (
     solve_polarizability_imaginary_axis)
 from src.SingleReference.LinearResponse.space_time import (
     chi0_aux, chi0_imaginary_frequency, dielectric_log_determinant,
-    dyson_screening, layout_tile_gb, rpa_correlation_energy_space_time,
-    spin_summed, static_screening_grid)
+    dyson_screening, layout_tile_gb, remove_low_rank_polarization,
+    rpa_correlation_energy_space_time, spin_summed, static_screening_grid)
 from src.Solvers.qp_equation import (QPNoRoot, QPWeightOutside,
                                      quasiparticle_weight,
                                      solve_qp_equation_pole_strength)
@@ -540,9 +540,14 @@ def static_coulomb_hole(vtilde):
     return tuple(out)
 
 
-# How the checks of coh='dynamic' name what they check (`_CheckTarget`).
+# How the checks of coh='dynamic' name what they check (`_CheckTarget`), and
+# what its near-pole warning says off casida.
 _COH_TERM = 'the Coulomb hole of the active lines'
 _COH_SYMBOL = "the Coulomb hole B (coh='dynamic')"
+_COH_CONTINUATION_NOTE = (
+    "how far off its elements are on these orbitals has not been measured "
+    "for B, whose evaluated orbital is itself an intermediate state "
+    "(coh_continuation_margin is Sigma^E's continuation_margin until it is)")
 
 
 def dynamic_coulomb_hole(low, active_space, screening, sigma, vt,
@@ -599,12 +604,51 @@ def dynamic_coulomb_hole(low, active_space, screening, sigma, vt,
                                 'sex': _per_channel(zeros)}
         records['coh_poles'] = None
         return tuple(zeros), records
-    if low.mode != 'casida':
-        raise NotImplementedError(
-            f"coh='dynamic' is not built on mode={low.mode!r} yet: use "
-            f"mode='casida'.")
-    modes = _residual_modes(low, chans)
     eps_eval = _active_energies(low, chans, sigma_energies)
+    if low.mode == 'casida':
+        dyns, sigmas, omega_min = _coh_casida(
+            low, chans, screening, sigma, settings, eps_eval)
+        source, wr = 'residual modes', None
+    else:
+        points, w_r = _residual_screening_grid(low, chans)
+        poles = screening_fit_grid(low.eps, low.nocc, low.numerics)[2]
+        mask = ([_ph_pair_mask(c) for c in chans]
+                if screening == 'crpa_ph' else None)
+        sigmas = _sigma_continued(
+            low, active_space, chans, sigma, eps_eval,
+            internal=[c.active_space.act for c in chans],
+            fit=(points, w_r, poles), factor_mask=mask)
+        dyns = [s.sigma_bar for s in sigmas]
+        omega_min, source = _residual_omega_min(low, chans)
+        wr = settings.coh_wr
+    target = _CheckTarget(
+        internal='act', omega_min=omega_min, term=_COH_TERM,
+        symbol=_COH_SYMBOL, short='B', prefix='coh',
+        continuation_margin=settings.coh_continuation_margin,
+        margin_name='coh_continuation_margin',
+        continuation_note=_COH_CONTINUATION_NOTE)
+    checks = _check_sigma(low, chans, sigma, settings, sigmas,
+                          stacklevel + 1, target)
+    records['coh_poles'] = dict(checks['coh_poles'], omega_min=omega_min,
+                                omega_min_source=source, wr=wr)
+    if 'coh_continuation' in checks:
+        records['coh_continuation'] = checks['coh_continuation']
+    records['coh_parts'] = {'dynamic': _per_channel(dyns),
+                            'sex': _per_channel(sexes)}
+    blocks = []
+    for dyn, sex in zip(dyns, sexes):
+        b = dyn + sex
+        blocks.append(0.5 * (b + b.T))
+    return tuple(blocks), records
+
+
+def _coh_casida(low, chans, screening, sigma, settings, eps_eval):
+    """(dyns, sigmas, omega_min) of `dynamic_coulomb_hole` on casida: the
+    reduced pole sum per channel over the residual modes (`_residual_modes`,
+    the residues masked to ph pairs for crpa_ph), the `_SigmaE` the checks
+    read (`_PoleSum` with the active orbitals as the internal ones and, for
+    'srg' at a finite s, the undamped sum), and the residual Omega_min."""
+    modes = _residual_modes(low, chans)
     tile = _sigma_tile_gb(low.numerics)
     dyns, sigmas = [], []
     for chan, w, e_eval in zip(chans, modes.residues, eps_eval):
@@ -623,20 +667,7 @@ def dynamic_coulomb_hole(low, active_space, screening, sigma, vt,
         sigmas.append(_SigmaE(dyn, e_eval, _PoleSum(
             w, e_act, occ, modes.omega, settings.srg_s, srg_inf)))
     omega_min = float(modes.omega[0]) if len(modes.omega) else None
-    target = _CheckTarget(internal='act', omega_min=omega_min,
-                          term=_COH_TERM, symbol=_COH_SYMBOL, short='B',
-                          prefix='coh')
-    checks = _check_sigma(low, chans, sigma, settings, sigmas,
-                          stacklevel + 1, target)
-    records['coh_poles'] = dict(checks['coh_poles'], omega_min=omega_min,
-                                omega_min_source='residual modes', wr=None)
-    records['coh_parts'] = {'dynamic': _per_channel(dyns),
-                            'sex': _per_channel(sexes)}
-    blocks = []
-    for dyn, sex in zip(dyns, sexes):
-        b = dyn + sex
-        blocks.append(0.5 * (b + b.T))
-    return tuple(blocks), records
+    return dyns, sigmas, omega_min
 
 
 def _coh_pole_sum(w, eps_eval, eps_act, occupied_act, omega, sigma, srg_s,
@@ -682,6 +713,86 @@ def _refuse_dynamic_coh(low, screening, rotated):
             "coh='dynamic' on mode='casida' takes the residual RPA modes of "
             "the canonical pairs, which an active space on a rotated "
             "orbital basis does not have: use mode='imagfrequency'.")
+
+
+def _active_bubble_factors(low, chans, w):
+    """(L, S): the active bubble at i w in the normalized fitting basis,
+    P^A(i w) = L S L^T, L (naux, k) and S (k, k), the part of P(i w) the
+    residual screening W^R(i w) = [W(i w)^-1 + P^A(i w)]^-1 leaves out
+    (`_residual_screening_grid`). Canonical channels: L the factors of the
+    active ph pairs of every channel (`_ov_factors`), S = diag(g f), f the
+    pair's `frequency_factor` -2 delta / (delta^2 + w^2) and g the spin
+    weight; at w = 0 it is `active_polarizability_static`."""
+    if any(c.rotation is not None for c in chans):
+        raise NotImplementedError(
+            "the active bubble at i w on a rotated orbital basis is not "
+            "built yet.")
+    g = spin_weight(chans)
+    ls, ss = [], []
+    for chan in chans:
+        mask = active_pair_mask(chan.active_space)
+        ls.append(_ov_factors(chan)[:, mask])
+        ss.append(g * frequency_factor(_delta(chan, mask), w, True))
+    return _join(ls, axis=1), np.diag(_join(ss))
+
+
+def _residual_screening_grid(low, chans):
+    """(points, W^R): the residual screening W^R(i w_k) = [1 - (P - P^A)]^-1
+    of the active space of `chans`, full (not W^R - 1), in the normalized
+    fitting basis, on the points of `_screening_grid`. Built per call and
+    not cached (it depends on the active space); one more nfreq x naux^2
+    array while coh='dynamic' runs.
+
+    numerics.downfolding.coh_wr chooses how: 'woodbury' removes the active
+    bubble P^A = L S L^T (`_active_bubble_factors`) from the full W cached
+    for Sigma^E (`remove_low_rank_polarization`); 'dyson' builds chi0 of
+    the residual pairs alone (`chi0_aux`, `frequency_factor`) and takes one
+    Dyson step (`dyson_screening`), so with every orbital active it is v
+    exactly. 'dyson' is the reference 'woodbury' is checked against."""
+    points, w_full = _screening_grid(low)
+    path = numerics_or_default(low.numerics).downfolding.coh_wr
+    g = spin_weight(chans)
+    w_r = np.empty((len(points),) + tuple(np.shape(w_full[0])))
+    for k, w in enumerate(points):
+        if path == 'woodbury':
+            l, s = _active_bubble_factors(low, chans, w)
+            w_r[k] = remove_low_rank_polarization(w_full[k], l, s)
+            continue
+        blocks = []
+        for chan in chans:
+            res = ~active_pair_mask(chan.active_space)
+            blocks.append((_ov_factors(chan)[:, res],
+                           frequency_factor(_delta(chan, res), w, True)))
+        w_r[k] = dyson_screening(chi0_aux(blocks, spin_factor=g))
+    return points, w_r
+
+
+def residual_lowest_excitation(low, chans):
+    """Omega^R_min, the lowest excitation energy of the residual RPA of the
+    active space of `chans` on imagfrequency, canonical channels: the
+    iteration of `lowest_excitation` (`_lowest_root`) on the residual pairs,
+    with P(0) - P^A(0) in place of P(0). When the iteration does not
+    finish, the full RPA's Omega_min, a lower bound (Cauchy interlacing:
+    the residual problem is a principal submatrix of the full one). Not
+    cached. The pole-free window of coh='dynamic' (`dynamic_coulomb_hole`)."""
+    return _residual_omega_min(low, chans)[0]
+
+
+def _residual_omega_min(low, chans):
+    """(Omega_min, source) of the pole check of coh='dynamic' off casida:
+    `residual_lowest_excitation`'s root ('residual modes (iterative)'), or
+    the full RPA's Omega_min ('full RPA bound') on a rotated basis, where
+    the residual problem is not a principal submatrix and is not solved,
+    and when the iteration does not finish."""
+    if any(c.rotation is not None for c in chans):
+        return lowest_excitation(low), 'full RPA bound'
+    pairs = [~active_pair_mask(c.active_space) for c in chans]
+    l, s = _active_bubble_factors(low, chans, 0.0)
+    try:
+        om = _lowest_root(low, chans, pairs, low.cache['p0'] - l @ s @ l.T)
+    except (ArpackError, np.linalg.LinAlgError):
+        return lowest_excitation(low), 'full RPA bound'
+    return om, 'residual modes (iterative)'
 
 
 def _refuse_qp_with_a_basis(sigma_energies):
@@ -2252,7 +2363,7 @@ def _pair_actions(low, chans):
     return apply, apply_t
 
 
-def _lowest_root(low, chans):
+def _lowest_root(low, chans, pairs=None, p0=None):
     """Omega_min, the lowest root of the direct-RPA Casida problem on the
     occupied-virtual factors B of the route (`_pair_actions`), without
     building the problem. A - B = delta is diagonal there, so the Omega^2
@@ -2282,10 +2393,27 @@ def _lowest_root(low, chans):
     The start vector is pseudo-random with a fixed seed
     (DOWNFOLDING_OMEGA_LANCZOS_SEED): it has to overlap with the lowest
     root, and a vector with equal weights on degenerate pairs does not
-    always. One pair is its own root."""
+    always. One pair is its own root.
+
+    pairs: None (every pair), or one bool mask per channel over its
+    canonical (i, a) pairs: the problem of those pairs alone (the residual
+    RPA of coh='dynamic', `residual_lowest_excitation`), with p0 the P(0) of
+    the same pairs in C (None: low.cache['p0'], every pair's)."""
     g = spin_weight(chans)
     delta = _join([_delta(c) for c in chans])
     apply, apply_t = _pair_actions(low, chans)
+    if pairs is not None:
+        keep = _join(list(pairs))
+        full_apply, full_apply_t, n_full = apply, apply_t, len(delta)
+        delta = delta[keep]
+
+        def apply(u):
+            x = np.zeros(n_full)
+            x[keep] = u
+            return full_apply(x)
+
+        def apply_t(w):
+            return full_apply_t(w)[keep]
     root = np.sqrt(delta)
 
     def matrix(x):
@@ -2295,7 +2423,8 @@ def _lowest_root(low, chans):
     n = len(delta)
     if n == 1:
         return float(np.sqrt(matrix(np.ones(1))[0]))
-    p0 = low.cache['p0']
+    if p0 is None:
+        p0 = low.cache['p0']
     cho = cho_factor((np.eye(len(p0)) - p0) / (2.0 * g))
     near, far = delta ** -2.0, delta ** -1.5
 

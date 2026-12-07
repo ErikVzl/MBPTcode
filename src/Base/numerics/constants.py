@@ -347,6 +347,19 @@ DOWNFOLDING_SIGMA_CONTINUATION_WARN = 1e-4
 # noise on the nodes and errors of 1e-4 to 5e-4 for orbitals far from the
 # gap at any distance; that sampler is not used.
 DOWNFOLDING_CONTINUATION_MARGIN = 0.26
+# The same margin for the Coulomb hole of the active lines, coh='dynamic',
+# on the numerical routes, Hartree. A placeholder: Sigma^E's value, measured
+# for environment intermediate states. In B the evaluated orbital is itself
+# an intermediate state, so its own pole is at about the residual Omega_min
+# from it, and how accurate the continuation of B is there has not been
+# measured; until it is, B's warning fires where Sigma^E's would.
+DOWNFOLDING_COH_CONTINUATION_MARGIN = DOWNFOLDING_CONTINUATION_MARGIN
+# How coh='dynamic' builds the residual screening W^R(i w) on the
+# imaginary-axis grid: 'woodbury' removes the active bubble, of low rank,
+# from the full W already cached for Sigma^E (one small solve per point);
+# 'dyson' rebuilds chi0 of the residual pairs at every point and takes one
+# Dyson step, the reference the Woodbury update is checked against.
+DOWNFOLDING_COH_WR = 'woodbury'
 # Omega_min of the pole-free window on the numerical routes (imagfrequency,
 # space-time), which diagonalize nothing, is the lowest root of the full
 # Casida problem, found by a Lanczos iteration that never builds it
