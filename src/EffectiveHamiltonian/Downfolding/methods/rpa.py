@@ -587,6 +587,8 @@ def dynamic_coulomb_hole(low, active_space, screening, sigma, vt,
     nothing was built). stacklevel: where the warnings point, counted from
     this function. casida with canonical orbitals; vt as `downfold` builds
     it (`_two_body_blocks`)."""
+    _refuse_dynamic_coh(low, screening, any(
+        p.basis is not None for p in channels_of(active_space)))
     chans = _channels(low, active_space)
     settings = numerics_or_default(low.numerics).downfolding
     same = (vt[0],) if len(vt) == 1 else (vt[0], vt[2])

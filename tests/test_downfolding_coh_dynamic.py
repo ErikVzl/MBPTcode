@@ -188,6 +188,14 @@ def test_refusals(wat):
                                        basis=natural_orbital_basis(no))
     with pytest.raises(NotImplementedError, match="mode='imagfrequency'"):
         _quiet(rpa.downfold, no, rotated, sigma='averaged', coh='dynamic')
+    # the public function refuses too, not only downfold
+    vt = rpa._two_body_blocks(rpa.screening_correction(no, rotated, 'crpa'),
+                              rpa._channels(no, rotated))
+    with pytest.raises(NotImplementedError, match="mode='imagfrequency'"):
+        _quiet(rpa.dynamic_coulomb_hole, no, rotated, 'crpa', 'averaged', vt)
+    with pytest.raises(NotImplementedError, match='mRPA'):
+        _quiet(rpa.dynamic_coulomb_hole, low, _space(rhf), 'mrpa',
+               'averaged', (np.zeros((4,) * 4),))
     nh3 = nh3_mean_field('HF')
     st = _quiet(run_low_level, nh3, method='rpa', mode='space-time',
                 numerics=g1_numerics(nh3))
