@@ -55,7 +55,7 @@ from src.EffectiveHamiltonian.solvers.solve import (ENGINES,
 
 from .core import core_terms
 from .double_counting import double_counting
-from .hybridization import (COUPLINGS, DEFAULT_BLOCKS, DELTA_METHODS,
+from .hybridization import (COUPLINGS, DELTA_BLOCKS, DELTA_METHODS,
                             STATIC_METHODS, Coupling, DeltaOffWarning,
                             StaticDeltaWarning,
                             fock_coupling, state_averaged_delta,
@@ -694,8 +694,8 @@ def run_low_level(mf, method='rpa', **method_opts):
 
 def build_effective_hamiltonian(low, active_space, spin_free=True,
                                 numerics=None, delta=True,
-                                delta_coupling='rotation', _blocks=None,
-                                **method_opts):
+                                delta_coupling='rotation', delta_blocks='all',
+                                _blocks=None, **method_opts):
     """The `DownfoldedHamiltonian` of `active_space`, downfolded from the
     low-level result `low`: g_eff, space, energies, diagnostics,
     numerical_flags, hybridization and numerics. `h.solve(solver)` solves
@@ -763,11 +763,12 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
     block, 'left_out': the norms of what Delta does not fold, Sigma_x - v_xc
     on a reference that is not HF}. delta=False leaves it out: the result
     is the static Hamiltonian only, with DeltaOffWarning and the flag
-    'delta_off'. The coupling holds both blocks the rotation creates
-    (DEFAULT_BLOCKS): active virtual - environment virtual (the particle
-    side) and, for a rotated occupied block (rotate_occupied=True), active
-    occupied - inactive occupied (the hole side); for canonical occupied
-    orbitals the hole block is exactly zero and gives no side
+    'delta_off'. The coupling holds the blocks `delta_blocks` names (all
+    four by default): active virtual - environment virtual and active
+    occupied - environment virtual (the particle side), active occupied -
+    inactive occupied and inactive occupied - active virtual (the hole
+    side). With 'rotation' the cross-kind ones are zero, and for canonical
+    occupied orbitals the hole block is exactly zero and gives no side
     (`Coupling.sides`). An unrestricted reference with a basis is refused
     with Delta on, the default (NotImplementedError): Delta for two spin
     channels is not built, so the static Hamiltonian it gives with
@@ -778,7 +779,7 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
     orbitals. For canonical orbitals the coupling is identically zero:
     nothing is built, hybridization is None
     and there is no 'fock_coupling' entry, with delta True or False. _blocks
-    (tests only) replaces DEFAULT_BLOCKS, the blocks the coupling folds.
+    (tests only) replaces the blocks `delta_blocks` names.
     Exactly when the coupling is built the method's `downfold` gets
     hybridization=True and E_0 gains its one Delta term,
     energies.e_c_hybridization = E_c^{A,Delta} - E_c^A (method 'rpa';
@@ -803,7 +804,23 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
     the identity rotation as its basis. With 'bare' the 'left_out' norms of
     the folded blocks are 0.0, and diagnostics['fock_coupling']['coupling']
     names the choice. E_0's Delta term e_c_hybridization does not depend on
-    it.
+    it: it is the rotation's double counting against e_c_full (RPA on the
+    reference's propagators), and X is not in e_c_full.
+
+    delta_blocks: which blocks of that operator the coupling folds
+    (DELTA_BLOCKS; either spelling, anything else ValueError). 'all', the
+    default: every active-environment block, the same-kind 'av_ev' and
+    'ao_i' and the cross-kind 'ao_ev' F(A_o, E_v) and 'i_av' F(I, A_v) (spec
+    2026-12-07-fock-coupling), so that with 'bare' the bare Fock operator's
+    one-body part is split completely: active-active in the CI,
+    active-environment in Delta (for every state, the ground state
+    included), environment-environment in E_0 as energies.e_singles, the
+    environment's singles energy (in e0, not in e0_without_delta or
+    g_eff[0]; 0.0 without the bare coupling folded). 'same_kind': 'av_ev'
+    and 'ao_i' only, the coupling before the cross-kind blocks, to measure
+    what they do. With 'rotation' the two are the same (the cross-kind
+    blocks of F_s are zero). diagnostics['fock_coupling'] also holds
+    'blocks' (the blocks folded) and 'e_singles'.
 
     `numerical_flags` lists every named flag behind this
     Hamiltonian (src.Base.numerical_flags): those of the low-level run
@@ -816,6 +833,8 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
             f'coupling that Delta folds) or False (leave it out).')
     delta_coupling = require_choice(delta_coupling, COUPLINGS,
                                     'delta_coupling')
+    delta_blocks = require_choice(delta_blocks, tuple(DELTA_BLOCKS),
+                                  'delta_blocks')
     mf = low.mf
     mol = mf.mol
     mo, eps, nocc = _spin_channels(mf)
@@ -863,11 +882,17 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
             # on, are refused above (_require_delta_route)
             coupling = fock_coupling(
                 mf, mo[0], rotations[0], eps[0], spaces[0],
-                blocks=DEFAULT_BLOCKS if _blocks is None else _blocks,
+                blocks=DELTA_BLOCKS[delta_blocks] if _blocks is None
+                else _blocks,
                 coupling=delta_coupling)
+            # the environment's singles energy belongs to the coupled model:
+            # in e0, not in e0_without_delta = g_eff[0] (packed above)
+            energies = replace(energies, e_singles=coupling.e_singles)
             diagnostics['fock_coupling'] = {'folded': coupling.norms,
                                             'left_out': coupling.left_out,
-                                            'coupling': coupling.coupling}
+                                            'coupling': coupling.coupling,
+                                            'blocks': coupling.blocks,
+                                            'e_singles': coupling.e_singles}
         elif rotated:
             # stacklevel 2: the caller of build_effective_hamiltonian
             flag('delta_off',

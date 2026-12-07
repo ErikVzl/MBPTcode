@@ -96,6 +96,9 @@ COUPLING_BLOCKS = ('av_ev', 'ao_i', 'ao_ev', 'i_av')
 #: (delta_blocks='same_kind'): kept to measure what the cross-kind ones do
 SAME_KIND_BLOCKS = ('av_ev', 'ao_i')
 
+#: build_effective_hamiltonian's delta_blocks: the blocks each name folds
+DELTA_BLOCKS = {'all': COUPLING_BLOCKS, 'same_kind': SAME_KIND_BLOCKS}
+
 #: the rows of each block: (side, rows), rows 'occupied' (the first
 #: n_act_occ) or 'virtual' (the rest)
 _BLOCK_ROWS = {'av_ev': ('particle', 'virtual'), 'ao_ev': ('particle', 'occupied'),

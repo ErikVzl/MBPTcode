@@ -32,14 +32,17 @@ from src.EffectiveHamiltonian.Downfolding import (build_effective_hamiltonian,
 from src.EffectiveHamiltonian.Downfolding.hybridization import (
     COUPLING_BLOCKS, SAME_KIND_BLOCKS, attachment_moment, fock_coupling,
     removal_moment, state_averaged_delta)
+from src.EffectiveHamiltonian.active_space import ActiveSpace
 from src.EffectiveHamiltonian.orbital_basis import semicanonical_rotation
 from src.EffectiveHamiltonian.solvers.backends import PyscfFCISolver
 from src.EffectiveHamiltonian.solvers.dynamic_backends import LowdinSolver
 from src.EffectiveHamiltonian.solvers.solve import SolveRequest, static_states
 from tests.archived_tree import require_commit, unpack_commit
 from tests.fock_coupling_snapshots import case_snapshot
-from tests.no_downfolding import no_space, pq_spectrum, water
+from tests.downfolding_oracle import OH, unrestricted
+from tests.no_downfolding import no_space, pq_spectrum, random_basis, water
 from tests.test_downfolding_no_hole import _integrals, _state
+from tests.test_downfolding_no_two_channels import _spaces as two_channel_spaces
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 BASE_COMMIT = 'e08c37a7946827a0e89edd96a2c0b6173675d5b7'
@@ -82,9 +85,17 @@ def test_hf_rotation_unchanged(base_snapshots):
 
 
 def test_pbe_same_kind_unchanged(base_snapshots):
-    """The two same-kind blocks on PBE: everything to the bit."""
-    _equal_to_base(case_snapshot('pbe_bare_same'), base_snapshots,
-                   'pbe_bare_same/')
+    """The two same-kind blocks on PBE (delta_blocks='same_kind'):
+    everything to the bit but e0, which gains the environment's singles
+    energy; e0 - e_singles is the base's e0, and e0_without_delta (g_eff[0])
+    is the base's to the bit."""
+    got = case_snapshot('pbe_bare_same', extras=True, _blocks=None,
+                        delta_blocks='same_kind')
+    e_singles = float(got.pop('e_singles'))
+    _equal_to_base(got, base_snapshots, 'pbe_bare_same/', skip=('e0',))
+    assert e_singles < 0.0
+    assert abs(float(got['e0']) - e_singles
+               - float(base_snapshots['pbe_bare_same/e0'])) < 1e-12
 
 
 def test_rhf_bare_changes_only_at_the_residual(base_snapshots):
@@ -404,3 +415,115 @@ def test_widened_sides_without_active_occupied(lows):
     d0, c0 = state_averaged_delta(st.h1, st.eri, same.hybridization, rdms,
                                   same.numerics)
     assert c0 == 0.0 and np.array_equal(d0, np.zeros((2, 2)))
+
+
+# ------------------------------------- delta_blocks and e_singles (T4)
+
+def _pbe_space(lows):
+    low = lows['pbe']
+    return low, no_space(low, 2, 2, rotate_occupied=True)
+
+
+def test_delta_blocks_option(lows):
+    """delta_blocks='all' (default) | 'same_kind' chooses the blocks the bare
+    coupling folds; anything else is refused; with 'rotation' the two are
+    the same; _blocks (tests only) overrides it."""
+    low, space = _pbe_space(lows)
+    h = {b: build_effective_hamiltonian(low, space, screening='crpa',
+                                        delta_coupling='bare', delta_blocks=b)
+         for b in ('all', 'same_kind')}
+    default = build_effective_hamiltonian(low, space, screening='crpa',
+                                          delta_coupling='bare')
+    assert default.hybridization.blocks == COUPLING_BLOCKS
+    assert h['all'].hybridization.blocks == COUPLING_BLOCKS
+    assert h['same_kind'].hybridization.blocks == SAME_KIND_BLOCKS
+    assert h['all'].diagnostics['fock_coupling']['blocks'] == COUPLING_BLOCKS
+    assert (h['same_kind'].diagnostics['fock_coupling']['blocks']
+            == SAME_KIND_BLOCKS)
+    upper = build_effective_hamiltonian(low, space, screening='crpa',
+                                        delta_coupling='bare',
+                                        delta_blocks='SAME_KIND')
+    assert upper.hybridization.blocks == SAME_KIND_BLOCKS
+    with pytest.raises(ValueError, match='delta_blocks'):
+        build_effective_hamiltonian(low, space, screening='crpa',
+                                    delta_blocks='cross')
+    r = {b: build_effective_hamiltonian(low, space, screening='crpa',
+                                        delta_blocks=b)
+         for b in ('all', 'same_kind')}
+    assert np.array_equal(r['all'].hybridization.b_particle,
+                          r['same_kind'].hybridization.b_particle)
+    assert np.array_equal(r['all'].hybridization.b_hole,
+                          r['same_kind'].hybridization.b_hole)
+    only = build_effective_hamiltonian(low, space, screening='crpa',
+                                       delta_coupling='bare',
+                                       delta_blocks='all', _blocks=('av_ev',))
+    assert only.hybridization.blocks == ('av_ev',)
+
+
+def test_e_singles_in_e0_only(lows):
+    """The bare coupling's e_singles is in E_0 with Delta (e0), not in the
+    decoupled model's constant (e0_without_delta = g_eff[0]), and is the
+    diagnostics' and the coupling's."""
+    low, space = _pbe_space(lows)
+    h = build_effective_hamiltonian(low, space, screening='crpa',
+                                    delta_coupling='bare')
+    e = h.energies
+    print(f'PBE water e_singles {e.e_singles:.6e}')
+    assert e.e_singles == h.hybridization.e_singles < 0.0
+    assert h.diagnostics['fock_coupling']['e_singles'] == e.e_singles
+    assert abs((e.e0 - e.e0_without_delta)
+               - (e.e_singles - e.e_c_hybridization)) < 1e-12
+    assert h.g_eff[0] == e.e0_without_delta
+    out = {}
+    h.solve('pyscf_fci', delta_method='lowdin', nroots=1, out=out)
+    assert out['e0'] == e.e0
+
+
+def test_e_singles_only_with_the_bare_coupling(lows):
+    """e_singles is 0.0 wherever the bare coupling is not folded: with
+    'rotation', with delta=False on a rotated space, on a canonical space
+    without a basis; with 'same_kind' it is there."""
+    low, space = _pbe_space(lows)
+    rotation = build_effective_hamiltonian(low, space, screening='crpa')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        off = build_effective_hamiltonian(low, space, screening='crpa',
+                                          delta_coupling='bare', delta=False)
+    canonical = build_effective_hamiltonian(
+        low, ActiveSpace.from_indices(space.norb, space.nocc, [3, 4], [5, 6]),
+        screening='crpa', delta_coupling='bare')
+    same = build_effective_hamiltonian(low, space, screening='crpa',
+                                       delta_coupling='bare',
+                                       delta_blocks='same_kind')
+    for h in (rotation, off, canonical):
+        assert h.energies.e_singles == 0.0
+    assert same.energies.e_singles < 0.0
+
+
+def test_e_c_hybridization_does_not_depend_on_delta_blocks(lows):
+    """e_c_hybridization is the rotation's double counting against e_c_full,
+    not a term of the bare F: the same with either block set."""
+    low, space = _pbe_space(lows)
+    h = {b: build_effective_hamiltonian(low, space, screening='crpa',
+                                        delta_coupling='bare', delta_blocks=b)
+         for b in ('all', 'same_kind')}
+    assert (h['all'].energies.e_c_hybridization
+            == h['same_kind'].energies.e_c_hybridization != 0.0)
+
+
+def test_unrestricted_delta_still_refused(low_u, pair_u):
+    """An unrestricted reference on a rotated basis with Delta on stays
+    refused, with every block and the bare coupling too."""
+    with pytest.raises(NotImplementedError, match='unrestricted.*delta=False'):
+        build_effective_hamiltonian(low_u, pair_u, delta_coupling='bare',
+                                    delta_blocks='all')
+
+
+@pytest.fixture(scope='module')
+def low_u():
+    return run_low_level(unrestricted(OH, 1), method='rpa', mode='casida')
+
+
+@pytest.fixture(scope='module')
+def pair_u(low_u):
+    return two_channel_spaces(low_u.mf, random_basis(low_u))

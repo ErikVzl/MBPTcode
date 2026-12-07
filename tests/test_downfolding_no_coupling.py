@@ -206,7 +206,7 @@ def test_on_with_a_basis_and_nothing_for_canonical(lows):
     assert np.all(h.hybridization.b_hole == 0.0)
     assert h.diagnostics['fock_coupling'] == {
         'folded': h.hybridization.norms, 'left_out': h.hybridization.left_out,
-        'coupling': 'rotation'}
+        'coupling': 'rotation', 'blocks': COUPLING_BLOCKS, 'e_singles': 0.0}
     canonical = ActiveSpace.from_indices(space.norb, space.nocc, [3, 4],
                                          [5, 6])
     with warnings.catch_warnings():

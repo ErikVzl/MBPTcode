@@ -50,9 +50,10 @@ def _low(xc):
     return _LOWS[xc]
 
 
-def case_snapshot(case, **override):
+def case_snapshot(case, extras=False, **override):
     """The arrays of one case; `override` replaces build options (None drops
-    one), e.g. _blocks=None, delta_blocks='same_kind'."""
+    one), e.g. _blocks=None, delta_blocks='same_kind'. extras (the current
+    code only): also 'e_singles', which the base has not."""
     xc, options = CASES[case]
     options = {k: v for k, v in {**options, **override}.items()
                if v is not None}
@@ -70,7 +71,9 @@ def case_snapshot(case, **override):
     c = h.hybridization
     d, const = prepared.hybridization.d_sa
     e = h.energies
-    return {'g_eff_0': np.asarray(h.g_eff[0], dtype=float),
+    more = {'e_singles': np.asarray(e.e_singles, dtype=float)} if extras else {}
+    return {**more,
+            'g_eff_0': np.asarray(h.g_eff[0], dtype=float),
             'g_eff_1': np.asarray(h.g_eff[1]),
             'g_eff_2': np.asarray(h.g_eff[2]),
             'b_particle': np.asarray(c.b_particle),

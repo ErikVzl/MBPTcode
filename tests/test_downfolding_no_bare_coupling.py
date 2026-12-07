@@ -132,10 +132,13 @@ def test_build_option(lows):
     for c in COUPLINGS:
         assert h[c].hybridization.coupling == c
         assert h[c].diagnostics['fock_coupling']['coupling'] == c
-    # the static Hamiltonian and E_0 do not depend on the coupling
+    # the static Hamiltonian and E_0 do not depend on the coupling, but for
+    # the environment's singles energy, which the bare coupling adds to e0
     for k in (1, 2):
         assert np.array_equal(h['rotation'].g_eff[k], h['bare'].g_eff[k])
-    assert h['rotation'].energies == h['bare'].energies
+    assert h['rotation'].energies.e_singles == 0.0
+    assert h['bare'].energies.e_singles < 0.0
+    assert h['rotation'].energies == replace(h['bare'].energies, e_singles=0.0)
     assert not np.allclose(h['rotation'].hybridization.b_particle,
                            h['bare'].hybridization.b_particle)
     # either spelling; anything else refused

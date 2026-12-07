@@ -79,17 +79,25 @@ class Energies:
         construction; on the spaces measured so far it is negative (the
         hybridized space correlates more: water and NH3 natural orbitals,
         -0.45 to -2.4 mEh), so there `e0` lies above `e0_without_delta`.
+    e_singles: the environment's singles energy, -g sum_{i in I, e in E_v}
+        |F~_ie|^2 / (lam_e - lam_i) (`Coupling.e_singles`): the second-order
+        energy of the bare Fock operator's environment occupied-virtual
+        block, which Delta does not fold (spec 2026-12-07-fock-coupling).
+        With the bare coupling folded only (Delta on, delta_coupling='bare');
+        0.0 otherwise. In `e0`, not in `e0_without_delta`: it completes the
+        coupled model's split of the bare F (active-active in the CI,
+        active-environment in Delta, environment-environment here).
 
     Sums (properties): `eh`, `ex`, `ec` are the Hartree, exchange and
     correlation energies of E_0 with their corrections,
     ec = e_c_full - e_c_active - e_c_hybridization.
 
     The two constants (zero_body.py says why there are two):
-    e0 = e_nuc + e_core + eh + ex + ec - e_sigma_trace - e_coh_trace,
-        every term: the
+    e0 = e_nuc + e_core + eh + ex + ec - e_sigma_trace - e_coh_trace
+        + e_singles, every term: the
         constant of the active space coupled to the environment, to which
         an active energy computed with Delta is added.
-    e0_without_delta: the same without e_c_hybridization, the ten terms of
+    e0_without_delta: the same without e_c_hybridization and e_singles, the ten terms of
         a downfolding without Delta: the constant of the decoupled active
         space, (h, v) alone, to which an active energy without Delta is
         added. g_eff[0] holds e0_without_delta, so that g_eff = {0, 1, 2}
@@ -122,6 +130,7 @@ class Energies:
     e_sigma_trace: float
     e_c_hybridization: float = 0.0
     e_coh_trace: float = 0.0
+    e_singles: float = 0.0
 
     @property
     def eh(self):
@@ -144,9 +153,9 @@ class Energies:
     def e0(self):
         """E_0 with every term: the constant of the active space coupled to
         the environment (with Delta). Equal to e0_without_delta, and so to
-        g_eff[0], when e_c_hybridization is zero."""
+        g_eff[0], when e_c_hybridization and e_singles are zero."""
         return (self.e_nuc + self.e_core + self.eh + self.ex + self.ec
-                - self.e_sigma_trace - self.e_coh_trace)
+                - self.e_sigma_trace - self.e_coh_trace + self.e_singles)
 
     @property
     def e0_without_delta(self):
