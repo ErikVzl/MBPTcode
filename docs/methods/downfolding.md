@@ -1660,7 +1660,11 @@ spaces only) and the mean-field eps_p.
   is (max eps over A_occ - Omega_min, min eps over A_vir + Omega_min), the
   active orbitals' own. The HOMO sits Omega_min from its edge, a deeper
   active occupied orbital closer (eps_HOMO - eps_t closer), and one below
-  the edge is the active space's own 2h1p satellite. The checks of
+  the edge is the active space's own 2h1p satellite. With `crpa_ph` the
+  ph mask leaves an occupied orbital only the poles of the active virtuals
+  above it and a virtual one only those of the active occupied below it,
+  so each is measured against its own edge and none is near a pole. The
+  checks of
   Sigma_bar^E run on it (`SigmaNearPoleWarning` and the named flags
   `'coh_near_pole'`, `'coh_srg_damping'`, `'coh_continuation_spread'`; a
   value that is not finite is refused). Omega_min is the residual modes'

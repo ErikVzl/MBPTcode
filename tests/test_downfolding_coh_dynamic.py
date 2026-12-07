@@ -257,6 +257,34 @@ def test_deep_active_occupied_warns(wat):
     assert rec['pole_distance'][0] < 0
 
 
+def test_crpa_ph_has_no_pole_near_an_active_orbital(wat):
+    """With crpa_ph the residues vanish unless (t, p) is a ph pair, so an
+    occupied t sees only the poles eps_a + Omega_n of the active virtuals
+    above it and a virtual t only eps_i - Omega_n below it: the distance of
+    each orbital is to its own side of the window, and no active orbital
+    is near a pole. Water (4 | 5..12), where crpa's B is outside its window
+    for most virtuals: crpa warns, crpa_ph does not, its distances are all
+    positive, and its B is finite."""
+    rhf, low = wat
+    wide = ActiveSpace.from_indices(len(rhf.mo_energy), 5, [4],
+                                    list(range(5, 13)))
+    with pytest.warns(rpa.SigmaNearPoleWarning,
+                      match='Coulomb hole of the active lines'):
+        rpa.downfold(low, wide, sigma='averaged', coh='dynamic')
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        t = rpa.downfold(low, wide, screening='crpa_ph', sigma='averaged',
+                         coh='dynamic', diagnostics=('coh_poles',))
+    assert _texts(caught, 'Coulomb hole of the active lines') == []
+    rec = t.diagnostics['coh_poles']
+    om, (lo, hi) = rec['omega_min'], rec['window']
+    eps = low.eps[wide.act]
+    assert np.allclose(rec['pole_distance'],
+                       np.concatenate([[hi - eps[0]], eps[1:] - lo]))
+    assert np.all(rec['pole_distance'] > om)
+    assert np.all(np.isfinite(t.coh[0]))
+
+
 def test_occupied_only_space_is_finite(wat):
     """Review focus 1: no active ph pair (an IP-type space): W^R = W, and B
     is defined, finite and non-zero."""

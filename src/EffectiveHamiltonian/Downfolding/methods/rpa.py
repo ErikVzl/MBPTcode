@@ -628,7 +628,8 @@ def dynamic_coulomb_hole(low, active_space, screening, sigma, vt,
         symbol=_COH_SYMBOL, short='B', prefix='coh',
         continuation_margin=settings.coh_continuation_margin,
         margin_name='coh_continuation_margin',
-        continuation_note=_COH_CONTINUATION_NOTE)
+        continuation_note=_COH_CONTINUATION_NOTE,
+        ph_only=screening == 'crpa_ph')
     checks = _check_sigma(low, chans, sigma, settings, sigmas,
                           stacklevel + 1, target)
     records['coh_poles'] = dict(checks['coh_poles'], omega_min=omega_min,
@@ -2585,7 +2586,11 @@ class _CheckTarget:
     continuation_margin: the margin off casida; None takes
         settings.continuation_margin; margin_name names it in the messages.
     continuation_note: what the near-pole warning says off casida about the
-        continuation's error there; None: Sigma^E's measurement."""
+        continuation's error there; None: Sigma^E's measurement.
+    ph_only: the residues connect an active orbital only with internal
+        orbitals of the other kind (crpa_ph's ph mask in coh='dynamic'), so
+        an occupied orbital sees only the window's upper edge and a virtual
+        one only its lower edge (`_pole_distances`)."""
     internal: str = 'env'
     omega_min: Optional[float] = None
     term: str = 'the environment self-energy'
@@ -2595,9 +2600,21 @@ class _CheckTarget:
     continuation_margin: Optional[float] = None
     margin_name: str = 'continuation_margin'
     continuation_note: Optional[str] = None
+    ph_only: bool = False
 
 
 _SIGMA_E = _CheckTarget()
+
+
+def _pole_distances(chan, eps, lo, hi, target):
+    """Per active orbital of `chan` (occupied first) the distance of its
+    energy eps to the nearer pole edge of the window (lo, hi), negative
+    outside: min(eps - lo, hi - eps); with target.ph_only the occupied
+    orbitals' distance to hi and the virtual ones' to lo."""
+    if not target.ph_only:
+        return np.minimum(eps - lo, hi - eps)
+    occ = np.arange(len(eps)) < chan.active_space.n_act_occ
+    return np.where(occ, hi - eps, eps - lo)
 
 
 def _warn_near_poles(low, chans, eps_act, settings, sigma, stacklevel,
@@ -2633,7 +2650,7 @@ def _warn_near_poles(low, chans, eps_act, settings, sigma, stacklevel,
     windows = _windows(low, chans, target.internal, target.omega_min)
     for chan, (lo, hi), eps in zip(chans, windows, eps_act):
         act = chan.active_space.act
-        dist = np.minimum(eps - lo, hi - eps)
+        dist = _pole_distances(chan, eps, lo, hi, target)
         bad = dist <= margin
         named += [f'{_orbital(chan)} {p} (eps = {e:.6f}, distance {x:.6f})'
                   for p, e, x in zip(act[bad], eps[bad], dist[bad])]
@@ -2777,7 +2794,7 @@ def _sigma_poles(low, chans, sigma, sigmas, stacklevel, target=_SIGMA_E):
     applied, damping = None, 0.0
     for chan, (lo, hi), s in zip(chans, windows, sigmas):
         act, eps, ev = chan.active_space.act, s.eps_act, s.evaluation
-        dist = np.minimum(eps - lo, hi - eps)
+        dist = _pole_distances(chan, eps, lo, hi, target)
         distances.append(dist)
         if isinstance(ev, _Continued):
             weights.append(_continued_pole_weights(ev.fit, eps))
