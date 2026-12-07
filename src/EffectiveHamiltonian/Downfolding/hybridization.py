@@ -250,7 +250,11 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
     blocks it folds are 0.0, and the environment's own occupied-virtual
     block 'i_ev' remains. With 'bare', `e_singles` is that block's
     second-order energy (`Coupling.e_singles`), g = 2 for a restricted
-    reference and 1 per spin channel; 0.0 with 'rotation'."""
+    reference and 1 per spin channel; 0.0 with 'rotation'. Its levels are
+    those of F in the environment's occupied and virtual blocks (the
+    semicanonical form, the leading term of the renormalized singles, not
+    RPA+SE's KS eigenvalues); an environment whose lowest virtual level lies
+    at or below its highest occupied one is refused (ValueError)."""
     unrestricted = isinstance(mf, scf.uhf.UHF)
     if unrestricted and spin not in (0, 1):
         raise ValueError(
@@ -307,6 +311,14 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
                                      ('i_ev', (i, ev)))}
     e_singles = 0.0
     if coupling == 'bare' and len(i) and len(ev):
+        gap = float(lam_virtual.min() - lam_occupied.max())
+        if gap <= 0.0:
+            raise ValueError(
+                f'the environment levels of the bare Fock operator are not '
+                f'aufbau: its lowest virtual level lies {-gap:.3e} Eh at or '
+                f'below its highest occupied one, so the environment singles '
+                f'have no second-order energy (e_singles); check the orbital '
+                f'order of the basis (occupied orbitals first).')
         ft = u_i.T @ sub(F, i, ev) @ u_e
         g = 1 if unrestricted else 2
         e_singles = -g * float(np.sum(

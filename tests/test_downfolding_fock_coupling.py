@@ -31,9 +31,11 @@ from src.EffectiveHamiltonian.Downfolding import (build_effective_hamiltonian,
                                                   run_low_level)
 from src.EffectiveHamiltonian.Downfolding.hybridization import (
     COUPLING_BLOCKS, SAME_KIND_BLOCKS, attachment_moment, fock_coupling,
-    removal_moment, state_averaged_delta)
+    removal_moment, state_averaged_delta, static_mf_delta)
 from src.EffectiveHamiltonian.active_space import ActiveSpace
-from src.EffectiveHamiltonian.orbital_basis import semicanonical_rotation
+from src.EffectiveHamiltonian.orbital_basis import (OrbitalBasis,
+                                                    orbitals_source,
+                                                    semicanonical_rotation)
 from src.EffectiveHamiltonian.solvers.backends import PyscfFCISolver
 from src.EffectiveHamiltonian.solvers.dynamic_backends import LowdinSolver
 from src.EffectiveHamiltonian.solvers.solve import SolveRequest, static_states
@@ -214,6 +216,90 @@ def test_e_singles_is_its_formula(lows):
     hf = lows['hf']
     hf_bare, _ = _coupling(hf.mf, no_space(hf, 2, 3, rotate_occupied=True))
     assert abs(hf_bare.e_singles) < 1e-9
+
+
+def _identity_space(mf, occ, vir):
+    """A canonical space given the identity rotation as its basis."""
+    norb, nocc = len(mf.mo_energy), int(mf.mo_occ.sum()) // 2
+    occupations = np.where(np.arange(norb) < nocc, 2.0, 0.0)
+    basis = OrbitalBasis(np.eye(norb), occupations, nocc,
+                         orbitals_source(mf.mo_coeff))
+    return replace(ActiveSpace.from_indices(norb, nocc, occ, vir),
+                   basis=basis)
+
+
+def test_e_singles_with_nothing_active_is_the_whole_singles_energy(lows):
+    """With nothing active the environment is the whole molecule, and
+    e_singles is the second-order singles energy of the whole bare Fock
+    operator f = h + J[D] - K[D]/2 of the reference density, with the levels
+    of f diagonalized in the occupied and in the virtual block (the
+    semicanonical form, the leading term of the renormalized singles; not
+    RPA+SE's KS eigenvalues, which give a larger energy). Computed here from
+    the SCF alone, independently of `fock_coupling` (review, 2026-12-07)."""
+    mf = lows['pbe'].mf
+    norb, nocc = len(mf.mo_energy), int(mf.mo_occ.sum()) // 2
+    c = fock_coupling(mf, mf.mo_coeff, np.eye(norb), mf.mo_energy,
+                      _identity_space(mf, [], []), coupling='bare')
+    j, k = get_jk(mf.mol, mf.make_rdm1())
+    f = mf.mo_coeff.T @ (mf.get_hcore() + j - 0.5 * k) @ mf.mo_coeff
+    o, v = slice(0, nocc), slice(nocc, norb)
+    lo, uo = np.linalg.eigh(f[o, o])
+    lv, uv = np.linalg.eigh(f[v, v])
+    ft = uo.T @ f[o, v] @ uv
+    want = 2.0 * np.sum(ft ** 2 / (lo[:, None] - lv[None, :]))
+    eps = mf.mo_energy
+    ks = 2.0 * np.sum(f[o, v] ** 2 / (eps[o][:, None] - eps[v][None, :]))
+    print(f'PBE water: e_singles {c.e_singles:.6e}, whole semicanonical '
+          f'{want:.6e}, at KS eigenvalues {ks:.6e} Eh')
+    assert want < 0.0 and abs(c.e_singles - want) < 1e-12
+    assert abs(ks - want) > 1e-5
+
+
+def test_e_singles_refuses_levels_that_are_not_aufbau(lows):
+    """An environment whose occupied block holds an orbital above a level of
+    its virtual block (here the HOMO and the LUMO swapped in the rotation)
+    has no second-order singles energy: refused, naming the gap."""
+    mf = lows['pbe'].mf
+    norb, nocc = len(mf.mo_energy), int(mf.mo_occ.sum()) // 2
+    T = np.eye(norb)[:, list(range(nocc - 1)) + [nocc, nocc - 1]
+                     + list(range(nocc + 1, norb))]
+    space = _identity_space(mf, [0], [norb - 1])
+    with pytest.raises(ValueError, match='not aufbau'):
+        fock_coupling(mf, mf.mo_coeff @ T, T, mf.mo_energy, space,
+                      coupling='bare')
+    # the rotation coupling computes no singles energy and is not refused
+    fock_coupling(mf, mf.mo_coeff @ T, T, mf.mo_energy, space,
+                  coupling='rotation')
+
+
+def test_static_mf_delta_with_all_blocks_is_its_formula(lows):
+    """Spec check 4: with the cross-kind rows, static_mf_delta is
+    D_tu = 1/2 sum_e b_te b_ue [1/(eps_t - lam_e) + 1/(eps_u - lam_e)]
+    (+ the hole side), evaluated directly, and c = -2 tr(D_hole); the
+    cross-kind rows change D."""
+    low = lows['pbe']
+    space = no_space(low, 2, 3, rotate_occupied=True)
+    bare, _ = _coupling(low.mf, space)
+    eps = bare.eps_active
+
+    def direct(b, lam):
+        n = len(eps)
+        out = np.zeros((n, n))
+        for t in range(n):
+            for u in range(n):
+                out[t, u] = 0.5 * sum(
+                    b[t, e] * b[u, e] * (1.0 / (eps[t] - lam[e])
+                                         + 1.0 / (eps[u] - lam[e]))
+                    for e in range(len(lam)))
+        return out
+
+    d, c = static_mf_delta(bare)
+    hole = direct(bare.b_hole, bare.lam_occupied)
+    want = direct(bare.b_particle, bare.lam_virtual) + hole
+    assert np.abs(d - want).max() < 1e-12
+    assert abs(c + 2.0 * np.trace(hole)) < 1e-12
+    same, _ = _coupling(low.mf, space, blocks=SAME_KIND_BLOCKS)
+    assert np.abs(static_mf_delta(same)[0] - d).max() > 1e-6
 
 
 def test_unrestricted_rows_per_spin(lows):
