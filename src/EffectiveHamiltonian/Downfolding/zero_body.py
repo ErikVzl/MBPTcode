@@ -159,7 +159,7 @@ class Energies:
 
     @property
     def e0_without_delta(self):
-        """E_0 without e_c_hybridization: the constant of the decoupled
+        """E_0 without e_c_hybridization and e_singles: the constant of the decoupled
         active space, g_eff[0]. The expression of a downfolding without
         Delta, term for term in the same order, so that it is that number
         to the bit."""

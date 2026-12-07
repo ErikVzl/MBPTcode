@@ -233,13 +233,14 @@ for their sum:
 | `e_sigma_trace` | Tr[Sigma_bar gamma^A,0]; zero with `sigma=None` | - |
 | `e_coh_trace` | Tr[COH gamma^A,0] of the Coulomb hole added (`'static'` or `'dynamic'`); zero with `coh=None` | - |
 | `e_c_hybridization` | dE_c^A = E_c^{A,Delta}[v_eff] - E_c^A[v_eff], the change of the active space's RPA correlation energy when its orbitals are dressed by the coupling Delta folds ([E_0 with Delta](#e_0-with-delta)); 0.0, not computed, without a coupling (canonical orbitals, `delta=False`) and for `method='hf'` | - (in `e0` only) |
+| `e_singles` | the environment's singles energy, -g sum_{i in I, e in E_v} \|F~_ie\|^2 / (lam_e - lam_i), the second-order energy of the bare Fock operator's environment occupied-virtual block ([the bare coupling](#references-that-are-not-hf)); 0.0 without the bare coupling folded (`delta_coupling='rotation'`, `delta=False`, canonical orbitals), the square of the SCF residual on HF | + (in `e0` only) |
 
 Three properties give the sums per kind, `eh = e_hartree + e_hartree_dc`,
 `ex = e_exchange + e_exchange_dc + e_exchange_term` and
 `ec = e_c_full - e_c_active - e_c_hybridization`, so that
-`e0 = e_nuc + e_core + eh + ex + ec - e_sigma_trace`. A fifth,
-`e0_without_delta`, is the same sum without `e_c_hybridization`: the
-constant of the active space without Delta, the one `g_eff[0]` holds. With
+`e0 = e_nuc + e_core + eh + ex + ec - e_sigma_trace - e_coh_trace + e_singles`. A fifth,
+`e0_without_delta`, is the same sum without `e_c_hybridization` and
+`e_singles`: the constant of the active space without Delta, the one `g_eff[0]` holds. With
 Delta off the two are one number; for canonical orbitals it is, to the bit,
 the E_0 of every run before natural orbitals. These are then the `Enuc`,
 `Ecore`, `Eh`, `Ex`, `Ec` columns of the paper's supporting data. In
@@ -501,10 +502,13 @@ the basis leaves as the identity (the occupied one with
   built, `h.hybridization` is None, and the route is bit for bit the one
   before natural orbitals, with `delta=True` or `False`.
   `delta_coupling='bare'` takes b from the bare Fock operator instead,
-  `b_particle = F(A_v, E_v) U_E`, `b_hole = F(A_o, I) U_I`, the operator
-  the levels and the core Fock operator of h_eff come from (see
+  `b_particle = F(A, E_v) U_E`, `b_hole = F(A, I) U_I`, the operator
+  the levels and the core Fock operator of h_eff come from, with rows on
+  every active orbital: the cross-kind blocks F(A_o, E_v) and F(I, A_v)
+  of a reference that is not HF as well (`delta_blocks='all'`, see
   [References that are not HF](#references-that-are-not-hf));
-  `'rotation'`, F_s as above, is the default.
+  `'rotation'`, F_s as above, is the default, and its cross-kind blocks
+  are zero by construction.
 
 With M the eigenstates of the static active Hamiltonian with one electron
 less (particle side) or more (hole side), Delta and the Hamiltonian it
@@ -541,6 +545,7 @@ E_0 subtracts it as well:
 | `e_c_full` | E_c[v], the whole molecule | + |
 | `e_c_active` | E_c^A[v_eff], the decoupled active space | - |
 | `e_c_hybridization` | dE_c^A = E_c^{A,Delta}[v_eff] - E_c^A[v_eff] | - |
+| `e_singles` | the environment's singles energy, with the bare coupling ([References that are not HF](#references-that-are-not-hf)) | + |
 
 E_c^{A,Delta} is the same ring sum as E_c^A with the active orbitals
 expanded in all canonical orbitals of their block (O, U as above):
@@ -739,7 +744,7 @@ energy. A total energy is right only when both come from the same model.
 | decoupled active space (static, no Delta) | `e0_without_delta` | h, v | a plain solve of (h, v) |
 | active space coupled to the environment (Delta) | `e0` | h, v and the coupling | a Delta method |
 
-`e0 = e0_without_delta - e_c_hybridization` ([E_0 with Delta](#e_0-with-delta)).
+`e0 = e0_without_delta - e_c_hybridization + e_singles` ([E_0 with Delta](#e_0-with-delta)).
 The second model has no static (h, v) of its own, except in the static
 forms of Delta, where it is (h + D, v), with the constant c of the hole
 part of D added to `e0`.
@@ -1077,8 +1082,10 @@ On a KS reference (PBE, PBE0, ...) the operator an electron feels at the GW
 level is F_KS + Sigma_x + Sigma_c - v_xc, and between an active orbital t
 and an environment orbital e it has three pieces: the rotation (F_KS(t,e),
 zero for canonical orbitals), the exchange part X = <t|Sigma_x - v_xc|e>
-(zero on HF) and its correlation partner S = <t|Sigma_c|e>. Delta folds
-the coupling of the rotation only. X is treated as for canonical orbitals:
+(zero on HF) and its correlation partner S = <t|Sigma_c|e>. By default
+(`delta_coupling='rotation'`) Delta folds the coupling of the rotation
+only; the bare coupling below folds X as well. With the rotation, X is
+treated as for canonical orbitals:
 kept inside the active block and inside the environment (both are built
 from the bare Fock operator, so their levels stay aligned) and dropped
 between them; the
@@ -1090,7 +1097,9 @@ norms of X between active and environment orbitals (`'av_ev'`, `'ao_i'`)
 and between occupied and virtual ones (`'ao_ev'`, `'i_av'`, `'i_ev'`); they
 are below 1e-7 on HF with exact integrals and between 3.7e-3 and 0.16 on
 PBE water/6-31G (`tests/test_downfolding_no_hybrid_reference.py`, commit
-3071e1e). The prototype of this method folded the bare coupling in the
+3071e1e). With the bare coupling each folded block's entry is 0.0, so with
+`delta_blocks='all'` only `'i_ev'` remains, the environment block that
+`e_singles` accounts for. The prototype of this method folded the bare coupling in the
 virtual block instead, X included, with Sigma^E on (benzene,
 aug-cc-pVTZ: a mean absolute error of 0.06 eV on PBE against 0.12 eV on
 HF; butadiene 0.15 against 0.22).
@@ -1128,13 +1137,50 @@ molecules with `sigma='srg'` (runs of 2026-11-27, outside the tests):
 blocks of the bare Fock operator F between active and environment orbitals,
 the rotation and X together, so that the coupling, the levels lam and the
 active one-body part come from one operator, as in the prototype. It is the
-same as the default on HF (to the fit error of a density-fitted mean field)
-and couples canonical orbitals of a reference that is not HF through X; a
-canonical space folds it only when it is given the identity rotation as its
-basis (a space without a basis builds no coupling). The occupied-virtual
-blocks of X and the correlation part S stay out; E_0's Delta term does not
-depend on the choice, and `h.diagnostics['fock_coupling']['coupling']`
-names it (`tests/test_downfolding_no_bare_coupling.py`). What it does on a
+same as the default on HF (to the fit error of a density-fitted mean field,
+and the SCF residual of a converged one) and couples canonical orbitals of a
+reference that is not HF through X; a canonical space folds it only when it
+is given the identity rotation as its basis (a space without a basis builds
+no coupling). `h.diagnostics['fock_coupling']['coupling']` names the choice
+(`tests/test_downfolding_no_bare_coupling.py`).
+
+With `delta_blocks='all'`, the default (spec 2026-12-07-fock-coupling,
+`tests/test_downfolding_fock_coupling.py`), every active-environment block of
+F is folded: beside the same-kind blocks F(A_v, E_v) (`'av_ev'`) and
+F(A_o, I) (`'ao_i'`), the cross-kind ones F(A_o, E_v) (`'ao_ev'`, particle
+side) and F(I, A_v) (`'i_av'`, hole side), which vanish on HF (Brillouin)
+but not on a KS reference. The bare operator's one-body (singles) part is
+then split completely and counted once:
+
+| part of F | where |
+|---|---|
+| active - active, F(A, A) | the CI (h_eff), exactly |
+| active - environment, all four blocks | Delta, for every state the ground state included |
+| environment - environment, F(I, E_v) | `energies.e_singles` in `e0`, the environment's singles energy (the RPA+SE term of the starting point) |
+
+`delta_blocks='same_kind'` folds the two same-kind blocks only, the coupling
+before the cross-kind ones; it exists to measure what they do. With
+`'rotation'` the two are the same. D_SA follows the wider rows: a side with
+cross-kind rows is built on all active orbitals, its occupied and its
+virtual part each with the removal (attachment) energies of their own kind,
+so that D_SA gains active occupied-virtual elements and tends continuously
+to the old one as the cross-kind rows vanish (diagonalized together, the
+old rows' evaluation energies would move with any cross-kind row, however
+small). On RHF those rows are the SCF residual (~1e-8 Eh on the tests'
+water): exact Loewdin moves within its convergence, D_SA by 2.4e-9 Eh,
+and the remainder within its Lanczos truncation (3.7e-8 Eh).
+
+What stays out: F(I, E_v) inside Delta's propagator (Delta needs each
+environment level filled or empty; the higher-order cross terms, A -> E_v ->
+I -> A and beyond, are part of the starting point, as the unrelaxed core of
+one-shot G0W0@KS), the relaxation of the core density, and the correlation
+part S. `e_c_hybridization` does not depend on `delta_blocks`: it is the
+rotation's double counting against `e_c_full`, RPA on the reference's own
+propagators, which contains no X. Delta's shift of the ground state by the
+blocks it folds is in the solved ground-state energy, not in E_0. An
+unrestricted reference with a basis and Delta on stays refused
+([below](#unrestricted-references-and-rotated-orbitals)); `fock_coupling`
+builds the new rows per spin channel. What it does on a
 KS reference, measured outside the tests (QUEST nitrosomethane/cc-pVDZ, PBE0
 with 40 % exchange, the virtual-NO CAS(8,6), canonical occupied orbitals,
 Loewdin Delta, three states, runs of 2026-11-30): the bare coupling lowers
@@ -1143,14 +1189,14 @@ brings them to the RHF ones (cRPA with `sigma='srg'`: mean signed error
 +0.65 eV against +1.35 eV with the rotation only and +0.71 eV on RHF); on
 RHF the two give the same energies.
 
-Future work: first decompose that offset term by term (a canonical
-CAS(6,6), HF against PBE0); only then decide which piece is folded next,
-the bare coupling X (with its occupied-virtual blocks and the singles
-energy that comes with it) or its correlation partner S (through
-quasiparticle energies: the same rotation applied to QP instead of
-mean-field energies, which the low-level run can already produce,
-`qp=True`; the E_0 term has to be rederived for it). An mRPA for the
-coupled model is also still to be built.
+Future work: the bare coupling X is now folded completely (its
+occupied-virtual blocks and the singles energy above); its correlation
+partner S is not (through quasiparticle energies: the same rotation applied
+to QP instead of mean-field energies, which the low-level run can already
+produce, `qp=True`; the E_0 term has to be rederived for it). The offset of
+the static downfolding on a hybrid reference (N2 above) is still to be
+decomposed term by term. An mRPA for the coupled model is also still to be
+built.
 
 ### Unrestricted references and rotated orbitals
 
