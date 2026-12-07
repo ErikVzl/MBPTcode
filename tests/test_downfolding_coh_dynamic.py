@@ -326,6 +326,20 @@ def test_occupied_only_space_is_finite(wat):
     assert np.all(np.isfinite(t.coh[0])) and np.abs(t.coh[0]).max() > 0
 
 
+def test_qp_energies_are_used_on_imagfrequency():
+    """Review focus 3 off casida: sigma_energies='qp' evaluates the
+    continued B at the active orbitals' QP energies, as casida does (each
+    route's own G0W0 energies; within 1e-4 Eh), and that moves B."""
+    rhf = water()
+    cas = run_low_level(rhf, method='rpa', qp=True)
+    imf = run_low_level(rhf, method='rpa', mode='imagfrequency', qp=True)
+    qp_if = _b(imf, _inside(), sigma='averaged', sigma_energies='qp')
+    mf_if = _b(imf, _inside(), sigma='averaged')
+    qp_cas = _b(cas, _inside(), sigma='averaged', sigma_energies='qp')
+    assert np.abs(qp_if - qp_cas).max() < 1e-4
+    assert np.abs(qp_if - mf_if).max() > 10 * np.abs(qp_if - qp_cas).max()
+
+
 def test_qp_energies_are_used():
     """Review focus 3: sigma_energies='qp' evaluates B at the active
     orbitals' QP energies; the intermediate states keep the mean-field
@@ -368,8 +382,9 @@ def _inside():
     return ActiveSpace.from_indices(13, 5, [3, 4], [5, 6])
 
 
+@pytest.mark.parametrize('screening', ['crpa', 'crpa_ph'])
 @pytest.mark.parametrize('sigma', ['averaged', 'srg'])
-def test_imagfrequency_matches_casida(wat_df, sigma):
+def test_imagfrequency_matches_casida(wat_df, sigma, screening):
     """Check 3: on the same three-index object, B from W^R(i w) sampled and
     continued (imagfrequency) equals B from the residual modes (casida), at
     s = inf, to the Sigma^E route's target 1e-4 Eh per element, on the
@@ -377,22 +392,27 @@ def test_imagfrequency_matches_casida(wat_df, sigma):
     margin; also for a space without an active ph pair (W^R = W) and one
     whose environment has no virtual orbital left. Outside the window
     (water's orbital 7 in (2, 4 | 5, 7), 0.056 Ha beyond its edge; most
-    virtuals of the third space) the continuation cannot follow B, which
-    the near-pole warning says."""
+    virtuals of the third space, for crpa) the continuation cannot follow
+    B, which the near-pole warning says. crpa_ph runs the factor mask of
+    the imaginary-axis samples; without an active ph pair its B is zero."""
     mf, cas, imf = wat_df
     inf = Numerics(downfolding={'srg_s': None})
     for space in (_inside(), _space(mf),
                   ActiveSpace.from_indices(13, 5, [3, 4], []),
                   ActiveSpace.from_indices(13, 5, [4], list(range(5, 13)))):
-        ref = _quiet(rpa.downfold, cas, space, sigma=sigma, coh='dynamic',
-                     numerics=inf, diagnostics=('coh_poles',))
+        ref = _quiet(rpa.downfold, cas, space, screening=screening,
+                     sigma=sigma, coh='dynamic', numerics=inf,
+                     diagnostics=('coh_poles',))
+        got = _b(imf, space, screening=screening, sigma=sigma, numerics=inf)
+        if screening == 'crpa_ph' and space.n_act_occ == space.n_act:
+            assert not ref.coh[0].any() and not got.any()
+            continue
         inner = (ref.diagnostics['coh_poles']['pole_distance']
                  > DOWNFOLDING_CONTINUATION_MARGIN)
         assert inner.sum() >= 2
         want = ref.coh[0][np.ix_(inner, inner)]
-        got = _b(imf, space, sigma=sigma, numerics=inf)[np.ix_(inner, inner)]
         assert np.abs(want).max() > 1e-3
-        assert np.abs(got - want).max() < 1e-4
+        assert np.abs(got[np.ix_(inner, inner)] - want).max() < 1e-4
 
 
 def test_woodbury_equals_dyson_canonical(wat_df):
@@ -589,6 +609,76 @@ def test_identity_rotation_gives_the_canonical_b(wat_df):
     got = _b(imf, rotated, sigma='averaged')
     want = _b(imf, _inside(), sigma='averaged')
     assert np.abs(got - sign[:, None] * want * sign[None, :]).max() < 1e-10
+
+
+def _brute_rotated_b(low, space, ph_only):
+    """B of a rotated (natural-orbital) restricted space by brute force:
+    the residual RPA built and diagonalized densely in the rotated pair
+    basis (the pairs of the semicanonical orbitals, A - B = Lambda_rot not
+    diagonal there, the active pairs deleted), its residues between the
+    active orbitals, the pole sum reduced by 'averaged' at the semicanonical
+    energies, plus the SEX of its own v~. Returns (B, v~, the distance of
+    each active orbital from the window edge of its true Omega_min)."""
+    (chan,) = rpa._channels(low, space)
+    can, t, g = chan.canonical, chan.rotation, 2.0
+    nocc, nvir = can.nocc, len(can.eps) - can.nocc
+    tp = np.kron(t[:nocc, :nocc], t[nocc:, nocc:])
+    delta = (can.eps[nocc:][None, :] - can.eps[:nocc][:, None]).ravel()
+    lam = tp.T @ (delta[:, None] * tp)
+    b_rot = can.factors[:, :nocc, nocc:].reshape(len(can.factors), -1) @ tp
+    active = np.zeros((nocc, nvir), dtype=bool)
+    active[np.ix_(space.occ_active, np.asarray(space.virt_active) - nocc)] = True
+    r = ~active.ravel()
+    lam_rr, b_r = lam[np.ix_(r, r)], b_rot[:, r]
+    chol = np.linalg.cholesky(lam_rr)
+    om2, z = np.linalg.eigh(chol.T @ (lam_rr + 2 * g * b_r.T @ b_r) @ chol)
+    om = np.sqrt(om2)
+    xpy = chol @ z / np.sqrt(om)[None, :]
+    w = np.sqrt(g) * np.einsum('Qtp,Qn->ntp',
+                               chan.rotated_factors[:, :, space.act],
+                               b_r @ xpy)
+    n, k = space.n_act, space.n_act_occ
+    occ = np.arange(n) < k
+    if ph_only:
+        w = w * (occ[:, None] != occ[None, :])[None]
+    vt = -2.0 * np.einsum('ntp,nuq,n->tpuq', w, w, 1.0 / om)
+    e = chan.eps[space.act]
+    d = (e[None, :, None] - e[None, None, :]
+         + np.where(occ, 1.0, -1.0)[None, None, :] * om[:, None, None])
+    half = np.einsum('ntp,nup,ntp->tu', w, w, 1.0 / d)
+    b = 0.5 * (half + half.T) + _sex(vt, k)
+    lo = e[occ].max() - om[0] if k else -np.inf
+    hi = e[~occ].min() + om[0] if k < n else np.inf
+    dist = (np.where(occ, hi - e, e - lo) if ph_only
+            else np.minimum(e - lo, hi - e))
+    return 0.5 * (b + b.T), vt, dist
+
+
+@pytest.mark.parametrize('screening', ['crpa', 'crpa_ph'])
+def test_rotated_b_against_brute_force(no_imf, screening):
+    """Check 5 against an independent reference: on natural-orbital spaces
+    of water/6-31G B on imagfrequency (the rotated bubble at i w, the
+    Woodbury update, the samples on the rotated factors, the continuation)
+    equals the brute force of `_brute_rotated_b` to 1e-4 Eh per element on
+    the orbitals inside its window by more than the continuation margin,
+    and the code's v~ equals the brute force's to 1e-10."""
+    low, _ = no_imf
+    nocc, norb = low.nocc, len(low.eps)
+    basis = natural_orbital_basis(low)
+    inf = Numerics(downfolding={'srg_s': None})
+    cases = (([nocc - 2, nocc - 1], [nocc, nocc + 1, nocc + 2]),
+             ([nocc - 2, nocc - 1], [nocc, nocc + 1]),
+             ([nocc - 4, nocc - 2, nocc - 1], [nocc, nocc + 3]))
+    for occ, vir in cases:
+        space = ActiveSpace.from_indices(norb, nocc, occ, vir, basis=basis)
+        want, vt, dist = _brute_rotated_b(low, space, screening == 'crpa_ph')
+        t = _quiet(rpa.downfold, low, space, screening=screening,
+                   sigma='averaged', coh='dynamic', numerics=inf)
+        assert np.abs(t.vtilde[0] - vt).max() < 1e-10
+        inner = dist > DOWNFOLDING_CONTINUATION_MARGIN
+        assert inner.sum() >= 2 and np.abs(want).max() > 1e-3
+        got = t.coh[0][np.ix_(inner, inner)]
+        assert np.abs(got - want[np.ix_(inner, inner)]).max() < 1e-4
 
 
 def test_b_does_not_depend_on_hybridization(no_imf):
