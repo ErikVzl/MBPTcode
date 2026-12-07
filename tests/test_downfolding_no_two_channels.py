@@ -429,7 +429,7 @@ def test_coupling_per_spin(tight_uhf, uks, uks_nh):
                 c, _ = _coupling(ref, space, s)
                 assert np.all(c.b_particle == 0.0)
                 assert np.all(c.b_hole == 0.0)
-                assert c.norms == {'av_ev': 0.0, 'ao_i': 0.0}
+                assert c.norms == {name: 0.0 for name in COUPLING_BLOCKS}
         spaces = _spaces(ref, random_basis(SimpleNamespace(mf=ref)), active)
         for s, space in enumerate(spaces):
             c, T = _coupling(ref, space, s)
