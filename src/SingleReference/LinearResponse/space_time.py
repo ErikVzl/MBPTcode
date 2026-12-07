@@ -1278,6 +1278,27 @@ def dyson_screening(chi0, transform=None, correlation=False):
     return W
 
 
+def remove_low_rank_polarization(w, l, s):
+    """[W^-1 + L S L^T]^-1 from W at one frequency: the screened interaction
+    without a polarization P' = -L S L^T of low rank, W = [1 - P]^-1 ->
+    [1 - (P - P')]^-1 (the residual W^R of an active space, P' its active
+    bubble, `EffectiveHamiltonian.Downfolding.methods.rpa`).
+
+    w (n, n) real symmetric; l (n, k); s (k, k) real symmetric, of any sign
+    and possibly singular. By the push-through form
+
+        W - W L S (1 + L^T W L S)^-1 L^T W,
+
+    one k x k solve and no inverse of W or S. Symmetrized on return; with
+    k = 0 a copy of w."""
+    if l.shape[1] == 0:
+        return w.copy()
+    wl = w @ l
+    m = np.eye(l.shape[1]) + (l.T @ wl) @ s
+    out = w - wl @ s @ np.linalg.solve(m, wl.T)
+    return 0.5 * (out + out.T)
+
+
 def minimax_points_for_bse(eps, nocc, tau_target=DEFAULT_TAU_TARGET):
     """(ntau, residual): smallest minimax time grid for the static-W build.
 
