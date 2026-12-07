@@ -80,6 +80,7 @@ pytest test_downfolded_seeds.py
 pytest test_downfolding_coh.py
 pytest test_downfolding_coh_dynamic.py
 pytest test_downfolding_energy.py
+pytest test_downfolding_fock_coupling.py
 pytest test_downfolding_layout.py
 pytest test_downfolding_one_body.py
 pytest test_downfolding_masks.py
