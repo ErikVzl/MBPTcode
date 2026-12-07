@@ -531,3 +531,23 @@ def test_b_does_not_depend_on_hybridization(no_imf):
     on = _quiet(rpa.downfold, low, space, sigma='averaged', coh='dynamic',
                 hybridization=True)
     assert np.array_equal(on.coh[0], off.coh[0])
+
+
+def test_grid_convergence(wat_df):
+    """Check 12: B on imagfrequency against the number of minimax points
+    (imagfreq.nfreq 16, 24, 30, 34; 32 is one of GreenX's broken rows and
+    36, 40 are not tabulated): from 24 points on it lies within 1e-6 Eh of
+    casida's (measured 1.1e-7, the floor of the fit and the continuation)
+    and moves by less than 1e-6 Eh from 30 to 34 points (measured 2.4e-8);
+    at 16 points it is off by 1.9e-6."""
+    mf, cas, _ = wat_df
+    want = _b(cas, _inside(), sigma='averaged')
+    got = {}
+    for n in (16, 24, 30, 34):
+        low = run_low_level(mf, method='rpa', mode='imagfrequency',
+                            numerics=Numerics(imagfreq={'nfreq': n}))
+        got[n] = _b(low, _inside(), sigma='averaged')
+    for n in (24, 30, 34):
+        assert np.abs(got[n] - want).max() < 1e-6
+    assert np.abs(got[34] - got[30]).max() < 1e-6
+    assert np.abs(got[16] - want).max() > np.abs(got[34] - want).max()
