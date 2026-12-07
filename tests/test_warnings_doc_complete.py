@@ -10,6 +10,9 @@ new flag or warning class without a row fails here:
 - the value of a 'flag' key in a dict literal ({'flag': name, ...});
 - the string key stored into a mapping whose name contains 'flag'
   (flags['name'] = ...);
+- the string value of a keyword argument or a class field whose name ends
+  in '_flag' (near_pole_flag='name', or `near_pole_flag: str = 'name'`):
+  a flag name held in a field and raised as flag(target.near_pole_flag);
 - every class in src that derives from a ...Warning class.
 
 A name counts as documented when it appears in backticks in the page, alone or
@@ -78,6 +81,16 @@ def raised_names():
                             s = _string(t.slice)
                             if s is not None and NAME.match(s):
                                 add(s, where)
+                elif isinstance(node, ast.keyword):
+                    s = _string(node.value)
+                    if (node.arg or '').endswith('_flag') and s is not None \
+                            and NAME.match(s):
+                        add(s, where)
+                elif isinstance(node, ast.AnnAssign):
+                    s = _string(node.value) if node.value is not None else None
+                    if _name_of(node.target).endswith('_flag') \
+                            and s is not None and NAME.match(s):
+                        add(s, where)
                 elif isinstance(node, ast.ClassDef):
                     if any(_name_of(b).endswith('Warning') for b in node.bases):
                         add(node.name, where)
@@ -95,6 +108,17 @@ def test_scanner_sees_each_kind_of_raise():
     for name in ('z_outside', 'orbital_response_not_converged',
                  'davidson_not_converged', 'CphfNotConverged',
                  'adc_roots_not_converged'):
+        assert name in names, name
+
+
+def test_scanner_sees_flag_names_held_in_fields():
+    """The checks of a static self-energy (Downfolding.methods.rpa,
+    `_CheckTarget`) raise flag names held in fields: the defaults of
+    Sigma^E and the names coh='dynamic' passes."""
+    names = raised_names()
+    for name in ('sigma_near_pole', 'sigma_srg_damping',
+                 'sigma_continuation_spread', 'coh_near_pole',
+                 'coh_srg_damping', 'coh_continuation_spread'):
         assert name in names, name
 
 

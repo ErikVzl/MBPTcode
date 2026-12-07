@@ -626,6 +626,8 @@ def dynamic_coulomb_hole(low, active_space, screening, sigma, vt,
     target = _CheckTarget(
         internal='act', omega_min=omega_min, term=_COH_TERM,
         symbol=_COH_SYMBOL, short='B', prefix='coh',
+        near_pole_flag='coh_near_pole', damping_flag='coh_srg_damping',
+        spread_flag='coh_continuation_spread',
         continuation_margin=settings.coh_continuation_margin,
         margin_name='coh_continuation_margin',
         continuation_note=_COH_CONTINUATION_NOTE,
@@ -2580,9 +2582,11 @@ class _CheckTarget:
     term: the self-energy in the messages ('the environment self-energy');
         symbol: its static matrix ('Sigma_bar^E'); short: the same in a
         trailing clause ('Sigma_bar').
-    prefix: of the record names and the named flags ('sigma': 'sigma_poles',
-        'sigma_continuation', 'sigma_near_pole', 'sigma_srg_damping',
-        'sigma_continuation_spread').
+    prefix: of the record names ('sigma': 'sigma_poles',
+        'sigma_continuation').
+    near_pole_flag, damping_flag, spread_flag: the named flags of the
+        near-pole, SRG-damping and continuation-spread warnings, literal
+        strings so that tests/test_warnings_doc_complete.py finds them.
     continuation_margin: the margin off casida; None takes
         settings.continuation_margin; margin_name names it in the messages.
     continuation_note: what the near-pole warning says off casida about the
@@ -2597,6 +2601,9 @@ class _CheckTarget:
     symbol: str = 'Sigma_bar^E'
     short: str = 'Sigma_bar'
     prefix: str = 'sigma'
+    near_pole_flag: str = 'sigma_near_pole'
+    damping_flag: str = 'sigma_srg_damping'
+    spread_flag: str = 'sigma_continuation_spread'
     continuation_margin: Optional[float] = None
     margin_name: str = 'continuation_margin'
     continuation_note: Optional[str] = None
@@ -2682,7 +2689,7 @@ def _warn_near_poles(low, chans, eps_act, settings, sigma, stacklevel,
                     + ("sigma='srg', finite everywhere." if damped
                        else f"{cure}."))
         flag(
-            f'{target.prefix}_near_pole',
+            target.near_pole_flag,
             f"sigma={sigma!r}: active orbitals near a pole of "
             f"{target.term}, {named}, within the margin "
             f"{margin:.6f} Ha ({why}) of the pole-free "
@@ -2812,7 +2819,7 @@ def _sigma_poles(low, chans, sigma, sigmas, stacklevel, target=_SIGMA_E):
     if named:
         named = ', '.join(named)
         flag(
-            f'{target.prefix}_srg_damping',
+            target.damping_flag,
             f"sigma='srg': the SRG damping (s = {applied:g}) changes "
             f"{target.symbol} by up to {damping:.2e} Ha on the active {named}"
             f", within a few 1/sqrt(2 s) = {1 / np.sqrt(2 * applied):.4f}"
@@ -2866,7 +2873,7 @@ def _sigma_continuation(low, chans, sigma, sigmas, stacklevel,
     if named:
         named = ', '.join(named)
         flag(
-            f'{target.prefix}_continuation_spread',
+            target.spread_flag,
             f"sigma={sigma!r} on mode={low.mode!r}: two Pade fits of "
             f"{target.term} on the even and the odd nodes differ "
             f"by more than {DOWNFOLDING_SIGMA_CONTINUATION_WARN:g} Ha at the "
