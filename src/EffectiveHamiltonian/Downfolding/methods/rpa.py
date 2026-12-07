@@ -719,21 +719,33 @@ def _active_bubble_factors(low, chans, w):
     """(L, S): the active bubble at i w in the normalized fitting basis,
     P^A(i w) = L S L^T, L (naux, k) and S (k, k), the part of P(i w) the
     residual screening W^R(i w) = [W(i w)^-1 + P^A(i w)]^-1 leaves out
-    (`_residual_screening_grid`). Canonical channels: L the factors of the
-    active ph pairs of every channel (`_ov_factors`), S = diag(g f), f the
-    pair's `frequency_factor` -2 delta / (delta^2 + w^2) and g the spin
-    weight; at w = 0 it is `active_polarizability_static`."""
-    if any(c.rotation is not None for c in chans):
-        raise NotImplementedError(
-            "the active bubble at i w on a rotated orbital basis is not "
-            "built yet.")
+    (`_residual_screening_grid`). A canonical channel: L the factors of its
+    active ph pairs (`_ov_factors`), S = diag(g f), f the pair's
+    `frequency_factor` -2 delta / (delta^2 + w^2) and g the spin weight. A
+    rotated channel with an active ph pair: the block inverse of
+    `rotated_active_bubble_factors`, of rank 2 n_ph. The channels' blocks
+    side by side; at w = 0 it is `active_polarizability_static`."""
     g = spin_weight(chans)
     ls, ss = [], []
     for chan in chans:
-        mask = active_pair_mask(chan.active_space)
-        ls.append(_ov_factors(chan)[:, mask])
-        ss.append(g * frequency_factor(_delta(chan, mask), w, True))
-    return _join(ls, axis=1), np.diag(_join(ss))
+        canonical = _canonical(chan)
+        if chan.rotation is None:
+            mask = active_pair_mask(chan.active_space)
+            ls.append(_ov_factors(canonical)[:, mask])
+            ss.append(np.diag(g * frequency_factor(_delta(canonical, mask),
+                                                   w, True)))
+        elif 0 < chan.active_space.n_act_occ < chan.active_space.n_act:
+            nocc = canonical.nocc
+            o, u = active_orbital_overlaps(chan)
+            l, s = rotated_active_bubble_factors(
+                canonical.factors[:, :nocc, nocc:],
+                _delta(canonical).reshape(nocc, -1), o, u, g, w)
+            ls.append(l)
+            ss.append(s)
+    if not ls:
+        naux = _canonical(chans[0]).factors.shape[0]
+        return np.zeros((naux, 0)), np.zeros((0, 0))
+    return _join(ls, axis=1), block_diag(*ss)
 
 
 def _residual_screening_grid(low, chans):
@@ -748,10 +760,13 @@ def _residual_screening_grid(low, chans):
     for Sigma^E (`remove_low_rank_polarization`); 'dyson' builds chi0 of
     the residual pairs alone (`chi0_aux`, `frequency_factor`) and takes one
     Dyson step (`dyson_screening`), so with every orbital active it is v
-    exactly. 'dyson' is the reference 'woodbury' is checked against."""
+    exactly; on a rotated basis, whose residual pairs are not canonical
+    ones, 'dyson' takes chi0 of every pair minus L S L^T. 'dyson' is the
+    reference 'woodbury' is checked against."""
     points, w_full = _screening_grid(low)
     path = numerics_or_default(low.numerics).downfolding.coh_wr
     g = spin_weight(chans)
+    rotated = any(c.rotation is not None for c in chans)
     w_r = np.empty((len(points),) + tuple(np.shape(w_full[0])))
     for k, w in enumerate(points):
         if path == 'woodbury':
@@ -760,10 +775,17 @@ def _residual_screening_grid(low, chans):
             continue
         blocks = []
         for chan in chans:
-            res = ~active_pair_mask(chan.active_space)
-            blocks.append((_ov_factors(chan)[:, res],
-                           frequency_factor(_delta(chan, res), w, True)))
-        w_r[k] = dyson_screening(chi0_aux(blocks, spin_factor=g))
+            canonical = _canonical(chan)
+            every = np.ones(canonical.nocc * (len(canonical.eps)
+                                              - canonical.nocc), dtype=bool)
+            res = every if rotated else ~active_pair_mask(chan.active_space)
+            blocks.append((_ov_factors(canonical)[:, res],
+                           frequency_factor(_delta(canonical, res), w, True)))
+        chi0 = chi0_aux(blocks, spin_factor=g)
+        if rotated:
+            l, s = _active_bubble_factors(low, chans, w)
+            chi0 = chi0 - l @ s @ l.T
+        w_r[k] = dyson_screening(chi0)
     return points, w_r
 
 
@@ -1267,7 +1289,7 @@ def active_polarizability_static(low, active_space):
     return out
 
 
-def rotated_active_bubble(b_ov, delta, o, u, g):
+def rotated_active_bubble(b_ov, delta, o, u, g, w=0.0):
     """P^A(0) = -2g Y^T M^-1 Y of one spin channel whose active orbitals
     are rotated (spec 6a; two channels, g = 1 each, are summed by the
     caller, spec 6c), so that p0 - P^A = P^r, the static response of every
@@ -1289,17 +1311,53 @@ def rotated_active_bubble(b_ov, delta, o, u, g):
     canonical ones (`active_orbital_overlaps`); g the spin weight
     (`spin_weight`). Returns (naux, naux).
 
-    This is the omega = 0 case. W^r at another frequency is not obtained
-    by changing the weights 1/delta to delta / (delta^2 + w^2): the block
-    inverse holds for one resolvent at a time, and chi0(i w) is a sum of
-    two, so it needs complex M(i w), Y(i w) on (Lambda - i w)^-1 (spec 6a,
-    "Frequency"). The downfolding takes the static W^r(0) alone."""
+    This is the omega = 0 case, the static W^r(0) of v_eff. At w != 0
+    (coh='dynamic', on the imaginary axis) it is
+    `rotated_active_bubble_factors` at i w, L S L^T: W^r at another
+    frequency is not obtained by changing the weights 1/delta to delta /
+    (delta^2 + w^2), since the block inverse holds for one resolvent at a
+    time and chi0(i w) is a sum of two (spec 6a, "Frequency")."""
+    if w != 0.0:
+        l, s = rotated_active_bubble_factors(b_ov, delta, o, u, g, w)
+        return l @ s @ l.T
     n = len(o) * len(u)
     m = np.einsum('ti,si,ua,va,ia->tusv', o, o, u, u, 1.0 / delta,
                   optimize=True).reshape(n, n)
     y = np.einsum('ti,ua,Qia,ia->tuQ', o, u, b_ov, 1.0 / delta,
                   optimize=True).reshape(n, -1)
     return -2.0 * g * y.T @ np.linalg.solve(m, y)
+
+
+def rotated_active_bubble_factors(b_ov, delta, o, u, g, w):
+    """(L, S): `rotated_active_bubble` at i w as a real low-rank product,
+    P^A(i w) = L S L^T, for the Woodbury update of coh='dynamic'
+    (`_residual_screening_grid`). On the one resolvent (Lambda - i w)^-1,
+    diagonal in the canonical pairs (spec 6a, "Frequency"),
+
+        M[(t,u),(s,v)] = sum_ia O_ti O_si U_ua U_va / (delta_ia - i w),
+        Y[(t,u), Q]    = sum_ia O_ti U_ua B_Q,ia / (delta_ia - i w),
+        P^A(i w)       = -2g Re[Y^T M^-1 Y],
+
+    and with Y = Yr + i Yi and M^-1 = Ar + i Ai (M is complex symmetric, so
+    Ar and Ai are real symmetric)
+
+        Re[Y^T M^-1 Y] = [Yr; Yi]^T [[Ar, -Ai], [-Ai, -Ar]] [Yr; Yi],
+        L = [Yr; Yi]^T (naux, 2 n_ph),  S = -2g [[Ar, -Ai], [-Ai, -Ar]].
+
+    S is indefinite; at w = 0 Yi = Ai = 0 and L S L^T is the static form.
+    Arguments as for `rotated_active_bubble`, w the imaginary frequency."""
+    n = len(o) * len(u)
+    z = 1.0 / (delta - 1j * w)
+    m = np.einsum('ti,si,ua,va,ia->tusv', o, o, u, u, z,
+                  optimize=True).reshape(n, n)
+    y = np.einsum('ti,ua,Qia,ia->tuQ', o, u, b_ov, z,
+                  optimize=True).reshape(n, -1)
+    m_inv = np.linalg.inv(m)
+    ar = 0.5 * (m_inv.real + m_inv.real.T)
+    ai = 0.5 * (m_inv.imag + m_inv.imag.T)
+    l = np.concatenate([y.real, y.imag], axis=0).T
+    s = (-2.0 * g) * np.block([[ar, -ai], [-ai, -ar]])
+    return l, s
 
 
 def rotated_active_bubble_tau(x, d, eps, nocc, o, u, grid, mu, g):

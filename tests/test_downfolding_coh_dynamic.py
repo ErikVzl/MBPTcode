@@ -25,7 +25,10 @@ from src.EffectiveHamiltonian.Downfolding import (build_effective_hamiltonian,
                                                   run_low_level)
 from src.EffectiveHamiltonian.Downfolding.methods import rpa
 from src.EffectiveHamiltonian.active_space import ActiveSpace
-from src.EffectiveHamiltonian.orbital_basis import natural_orbital_basis
+from src.EffectiveHamiltonian.orbital_basis import (OrbitalBasis,
+                                                    natural_orbital_basis,
+                                                    orbitals_source,
+                                                    semicanonical_rotation)
 from tests.data.make_coh_none_static_5d5823b import PATH as NONE_STATIC_FROZEN
 from tests.data.make_coh_none_static_5d5823b import coh_none_static_snapshot
 from tests.data.make_sigma_e_5d5823b import PATH as SIGMA_E_FROZEN
@@ -419,3 +422,112 @@ def test_degenerate_orbitals_keep_their_degeneracy():
     b = _b(low, space, sigma='averaged')
     assert abs(b[0, 0] - b[1, 1]) < 1e-6 and abs(b[4, 4] - b[5, 5]) < 1e-6
     assert np.abs(b - _b(cas, space, sigma='averaged')).max() < 1e-4
+
+
+# ------------------------------------------- rotated basis (Task 6)
+
+def _brute_active_bubble(b, delta, to, tv, n_act, g, w):
+    """P(i w) - P^r(i w) by its definition: P^r the bubble of the residual
+    pairs in the rotated pair basis, -2g Re[B_r (Lambda_rr - i w)^-1
+    B_r^T], with Lambda_rot = T^T diag(delta) T, T = kron(to, tv) (column
+    (j', b') the rotated pair on the canonical ones) and the active rotated
+    pairs (the last n_act[0] occupied x the first n_act[1] virtual
+    orbitals) deleted."""
+    nocc, nvir = delta.shape
+    t = np.kron(to, tv)
+    lam = t.T @ np.diag(delta.ravel()) @ t
+    b_rot = b.reshape(len(b), -1) @ t
+    act = np.zeros((nocc, nvir), dtype=bool)
+    act[nocc - n_act[0]:, :n_act[1]] = True
+    r = ~act.ravel()
+    eye = np.eye(nocc * nvir)
+    full = -2 * g * (b_rot @ np.linalg.solve(lam - 1j * w * eye,
+                                              b_rot.T)).real
+    resid = -2 * g * (b_rot[:, r] @ np.linalg.solve(
+        lam[np.ix_(r, r)] - 1j * w * eye[np.ix_(r, r)], b_rot[:, r].T)).real
+    return full - resid
+
+
+def test_rotated_bubble_at_frequency_against_brute_force():
+    """The active bubble of a rotated basis at i w (the complex block
+    inverse of the natural-orbital design, 6a "Frequency") against the
+    residual pairs deleted from the rotated pair basis and the resolvent
+    taken directly, at w = 0, 0.7 and 3.0 on a random model; at w = 0 the
+    static code path, to the bit."""
+    rng = np.random.default_rng(3)
+    nocc, nvir, naux, g = 4, 6, 9, 2.0
+    b = rng.normal(size=(naux, nocc, nvir))
+    eo = np.sort(rng.uniform(-1.5, -0.4, nocc))
+    ev = np.sort(rng.uniform(0.1, 2.0, nvir))
+    delta = ev[None, :] - eo[:, None]
+    to = np.linalg.qr(rng.normal(size=(nocc, nocc)))[0]
+    tv = np.linalg.qr(rng.normal(size=(nvir, nvir)))[0]
+    o, u = to[:, -2:].T, tv[:, :3].T
+    for w in (0.0, 0.7, 3.0):
+        got = rpa.rotated_active_bubble(b, delta, o, u, g, w=w)
+        want = _brute_active_bubble(b, delta, to, tv, (2, 3), g, w)
+        assert np.abs(got - want).max() < 1e-12 * max(1.0, np.abs(want).max())
+        l, s = rpa.rotated_active_bubble_factors(b, delta, o, u, g, w)
+        assert l.shape == (naux, 12) and np.array_equal(s, s.T)
+        assert np.abs(l @ s @ l.T - want).max() < 1e-12 * max(
+            1.0, np.abs(want).max())
+    assert np.array_equal(rpa.rotated_active_bubble(b, delta, o, u, g),
+                          rpa.rotated_active_bubble(b, delta, o, u, g, w=0.0))
+
+
+@pytest.fixture(scope='module')
+def no_imf():
+    """Water/6-31G (density-fitted mean field) on imagfrequency with natural
+    orbitals, and an active space on that basis."""
+    low = run_low_level(water_mf('hf', df=True), method='rpa',
+                        mode='imagfrequency', natural_orbitals=True)
+    nocc, norb = low.nocc, len(low.eps)
+    space = ActiveSpace.from_indices(norb, nocc, [nocc - 2, nocc - 1],
+                                     [nocc, nocc + 1, nocc + 2],
+                                     basis=natural_orbital_basis(low))
+    return low, space
+
+
+def test_woodbury_equals_dyson_rotated(no_imf):
+    """Check 4 on a rotated (natural-orbital) basis: W^R by the Woodbury
+    update with the rotated bubble's L S L^T and by a Dyson step on P(i w)
+    - P^A(i w) agree to rounding on every grid point, and so do the B."""
+    low, space = no_imf
+    dyson = Numerics(downfolding={'coh_wr': 'dyson'})
+    chans = rpa._channels(low, space)
+    _, a = rpa._residual_screening_grid(low, chans)
+    _, b = rpa._residual_screening_grid(rpa._with_settings(low, dyson), chans)
+    assert np.abs(a - b).max() < 1e-12
+    ba = _b(low, space, sigma='averaged')
+    bd = _b(low, space, sigma='averaged', numerics=dyson)
+    assert np.abs(ba).max() > 1e-3 and np.abs(ba - bd).max() < 1e-8
+
+
+def test_identity_rotation_gives_the_canonical_b(wat_df):
+    """Check 5: an orbital basis that is the identity runs the rotated code
+    path (the bubble by the block inverse, the rotated factors, the
+    semicanonical energies) and gives the canonical B, up to the sign of
+    each semicanonical orbital."""
+    mf, _, imf = wat_df
+    nocc, norb = 5, len(mf.mo_energy)
+    occupations = np.concatenate([np.linspace(1.99, 1.95, nocc),
+                                  np.linspace(0.05, 0.001, norb - nocc)])
+    basis = OrbitalBasis(np.eye(norb), occupations, nocc,
+                         orbitals_source(mf.mo_coeff))
+    occ, vir = [3, 4], [5, 6]
+    rotated = ActiveSpace.from_indices(norb, nocc, occ, vir, basis=basis)
+    t, _ = semicanonical_rotation(basis, rotated, imf.eps)
+    sign = np.sign(np.diag(t)[rotated.act])
+    got = _b(imf, rotated, sigma='averaged')
+    want = _b(imf, _inside(), sigma='averaged')
+    assert np.abs(got - sign[:, None] * want * sign[None, :]).max() < 1e-10
+
+
+def test_b_does_not_depend_on_hybridization(no_imf):
+    """Review focus 5: on a rotated space B is the same with Delta's
+    hybridization energy built (hybridization=True) and without."""
+    low, space = no_imf
+    off = _quiet(rpa.downfold, low, space, sigma='averaged', coh='dynamic')
+    on = _quiet(rpa.downfold, low, space, sigma='averaged', coh='dynamic',
+                hybridization=True)
+    assert np.array_equal(on.coh[0], off.coh[0])
