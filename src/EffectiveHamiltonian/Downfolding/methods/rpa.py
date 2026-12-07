@@ -77,7 +77,8 @@ from src.SingleReference.GW.self_energy import SigmaEvaluator
 from src.SingleReference.GW.space_time import (separable_factors,
                                                solve_qp_energy_space_time)
 from src.SingleReference.LinearResponse.casida import (CasidaInstability,
-                                                     CasidaSolver)
+                                                     CasidaSolver,
+                                                     casida_eigensolve)
 from src.SingleReference.LinearResponse.imaginary_frequency import \
     frequency_factor
 from src.SingleReference.LinearResponse.linear_response import \
@@ -704,6 +705,47 @@ def _residual_integrals(low, chans, res):
             act = chan_t.active_space.act
             v_cols[t].append(ov[:, act][:, :, act].reshape(len(ov), n * n))
     return _square(k_rows), [_join(col) for col in v_cols]
+
+
+@dataclass(frozen=True)
+class _ResidualModes:
+    """The residual RPA of canonical channels (`_residual_modes`): omega,
+    its excitation energies Omega^R_n, ascending; residues, one
+    (nexc, n_act, n_act) array per channel, w^R[n, t, p] between that
+    channel's active orbitals."""
+    omega: np.ndarray
+    residues: list
+
+
+def _residual_modes(low, chans):
+    """The modes of the residual RPA on casida, canonical channels: the
+    active ph pairs deleted from A + B = delta + 2gK (the matrix
+    `screening_correction` solves once at omega = 0) and the rest
+    diagonalized by `casida_eigensolve` (A - B = delta), with the residues
+    between the active orbitals in the convention of `screened_residues`,
+
+        w^R[n, t, p] = sqrt(g) sum_{ia in R} (t p|i a) xpy^R_ia,n,
+
+    so that W^R - v = sum_n w w^T 2 Omega_n / (omega^2 - Omega_n^2) and
+    vt = -2 sum_n w w / Omega_n. For two channels g = 1 and the pairs of
+    both spins are stacked, the modes those of the two-spin problem.
+
+    For coh='dynamic' only: vt keeps the omega = 0 Cholesky route. A dense
+    diagonalization of about the full Casida size, per call, not cached."""
+    g = spin_weight(chans)
+    n = chans[0].active_space.n_act
+    res = [~active_pair_mask(c.active_space) for c in chans]
+    k_rr, v_rt = _residual_integrals(low, chans, res)
+    delta = _join([_delta(_canonical(c), r) for c, r in zip(chans, res)])
+    apb = (2.0 * g) * k_rr
+    apb[np.diag_indices_from(apb)] += delta
+    omega, x, y, _, _ = casida_eigensolve([apb, delta], factor='amb',
+                                          numerics=low.numerics)
+    xpy = x + y
+    return _ResidualModes(
+        omega=omega,
+        residues=[np.sqrt(g) * (xpy.T @ v).reshape(len(omega), n, n)
+                  for v in v_rt])
 
 
 def _residual_screening_from_modes(low, chans):
