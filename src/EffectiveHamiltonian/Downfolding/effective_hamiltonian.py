@@ -727,9 +727,10 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
 
     h_eff = f - t^DC (+ Sigma_bar + COH) with f the Fock operator of the
     inactive core, v_eff = v + vtilde with v the exact active integrals; the
-    method supplies vtilde, Sigma_bar, the static Coulomb hole COH (method
-    'rpa', coh='static'), the correlation-energy pair and the
-    double-counting mode. method_opts go to the method's `downfold`.
+    method supplies vtilde, Sigma_bar, the Coulomb hole COH of the active
+    lines (method 'rpa', coh='static' or 'dynamic'), the correlation-energy
+    pair and the double-counting mode. method_opts go to the method's
+    `downfold`.
 
     numerics: None, or the Numerics of this build, resolved once by the
     low-level record (`low.settings`): for method='rpa' it may differ from

@@ -86,7 +86,7 @@ def test_coh_needs_sigma_and_a_known_name(wat):
         rpa.downfold(low, _space(rhf), coh='static')
     with pytest.raises(ValueError, match='coh'):
         _quiet(rpa.downfold, low, _space(rhf), sigma='averaged',
-               coh='dynamic')
+               coh='frequency')
 
 
 def test_h_eff_gains_coh_and_e0_keeps_the_reference(wat):

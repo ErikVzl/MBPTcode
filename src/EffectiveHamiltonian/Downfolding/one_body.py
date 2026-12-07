@@ -4,9 +4,9 @@ h_eff^sigma = f^sigma - t^DC,sigma (+ Sigma_bar^sigma + COH^sigma): the Fock
 operator of the frozen inactive core on the active orbitals (core.py), minus
 the double counting of the effective interaction vtilde with the active
 reference density (double_counting.py), plus the method's static self-energy
-when it hands one back and the static Coulomb hole of the active lines when
-asked for (methods/rpa.py, coh='static'). Every quantity is per spin channel
-(spin.py).
+when it hands one back and the Coulomb hole of the active lines when asked
+for (methods/rpa.py, coh='static' or 'dynamic'). Every quantity is per spin
+channel (spin.py).
 """
 from src.Base.utils.choices import require_choice
 

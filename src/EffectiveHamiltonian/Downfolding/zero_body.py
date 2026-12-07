@@ -64,8 +64,9 @@ class Energies:
         -2 e_exchange_dc; nonzero only with dc='hartree'.
     e_sigma_trace: Tr[Sigma_bar gamma^A,0]; E_0 subtracts it; nonzero only
         with a Sigma_bar.
-    e_coh_trace: Tr[COH gamma^A,0] of the static Coulomb hole of the active
-        lines (methods/rpa.py, coh='static'); E_0 subtracts it, as the
+    e_coh_trace: Tr[COH gamma^A,0] of the Coulomb hole of the active lines
+        added to h_eff (methods/rpa.py, coh='static' or 'dynamic'); E_0
+        subtracts it, as the
         Sigma_bar trace, so the reference determinant of H_eff keeps its
         energy. 0.0 without a Coulomb hole.
     e_c_hybridization: dE_c^A = E_c^{A,Delta}[v_eff] - E_c^A[v_eff], the

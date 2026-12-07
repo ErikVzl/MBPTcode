@@ -67,7 +67,7 @@ def double_counting(terms, n_act_occ):
     coh = terms.coh
     if coh is not None and mode == 'full':
         raise ValueError(
-            "the low-level method returned a static Coulomb hole with "
+            "the low-level method returned a Coulomb hole with "
             "dc='full'; the Coulomb hole is the other half of the screened "
             "exchange that dc='hartree' (with Sigma_bar) leaves to the "
             "solver, so it comes with dc='hartree' only.")

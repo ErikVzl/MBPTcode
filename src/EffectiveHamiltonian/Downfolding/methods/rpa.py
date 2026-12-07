@@ -101,10 +101,11 @@ METHOD = 'rpa'
 MODES = ('casida', 'imagfrequency', 'space-time')
 SCREENINGS = ('bare', 'crpa', 'crpa_ph', 'mrpa')
 SIGMAS = (None, 'srg', 'averaged')
-COHS = (None, 'static')
+COHS = (None, 'static', 'dynamic')
 SIGMA_ENERGIES = ('mf', 'qp')
 DIAGNOSTICS = ('static_defect', 'ec_active_casida', 'sigma_poles',
-               'sigma_continuation', 'qp_energies', 'coh')
+               'sigma_continuation', 'qp_energies', 'coh', 'coh_static',
+               'coh_parts', 'coh_poles', 'coh_continuation')
 
 
 class SigmaNearPoleWarning(RuntimeWarning):
@@ -364,20 +365,23 @@ def downfold(low, active_space, screening='crpa', sigma=None,
         the starting point (docs/methods/downfolding.md). The
         names in any case and with '-' or '_' ('SRG', 'Averaged'), as
         screening; anything but None and those is refused.
-    coh: None (default) | 'static', with sigma set only (ValueError
-        otherwise, and for any other name): the static Coulomb hole of the
-        active lines (`static_coulomb_hole`), added to h_eff next to
-        Sigma_bar, and its trace subtracted from E_0. With Sigma_bar the
-        solver's instantaneous v_eff gives every active line its screened
-        exchange but not its Coulomb hole, which lies in the dropped
-        iG^A(W - W^A[v_eff]): W^A[v_eff] = W^A[W_r(0)] equals W only at
-        omega = 0. 'static' is that term's static (COHSEX,
-        fast-environment) limit, an approximation to it, which differs
-        from the frequency-dependent term where the residual modes are slow
-        (measured on canonical orbitals only, docs/methods/downfolding.md). The frequency-dependent term, which
-        needs W_r(omega) on the active lines, is planned as a further
-        value and not built. The 'coh' diagnostic records it, one array per
-        spin channel like sigma_bar.
+    coh: None (default) | 'static' | 'dynamic', with sigma set only
+        (ValueError otherwise, and for any other name): the Coulomb hole of
+        the active lines, added to h_eff next to Sigma_bar, and its trace
+        subtracted from E_0. With Sigma_bar the solver's instantaneous v_eff
+        gives every active line its screened exchange but not its Coulomb
+        hole, which lies in the dropped iG^A(W - W^A[v_eff]): W^A[v_eff] =
+        W^A[W_r(0)] equals W only at omega = 0. 'dynamic' is its leading
+        part iG^A[W_r(omega) - W_r(0)], the one-body term of the
+        frequency-dependent v_eff (`dynamic_coulomb_hole`; the CI's
+        interaction stays W_r(0)); 'static' is that term's static (COHSEX,
+        fast-environment) limit (`static_coulomb_hole`). 'dynamic' is
+        built on casida (canonical orbitals) and imagfrequency, for crpa
+        and crpa_ph (zero for bare), and refused (NotImplementedError) for
+        mrpa, a rotated basis on casida and space-time. The 'coh'
+        diagnostic records the matrix added, one array per spin channel
+        like sigma_bar; 'dynamic' also records 'coh_static', 'coh_parts',
+        'coh_poles' and, off casida, 'coh_continuation'.
     sigma_energies: 'mf' | 'qp', the energies eps_t of the active orbitals
         at which Sigma_bar^E is evaluated (both forms, every route): the
         mean-field ones, or the run's G0W0 QP energies (low.qp, from
@@ -459,6 +463,8 @@ def downfold(low, active_space, screening='crpa', sigma=None,
     rotated = any(p.basis is not None for p in channels_of(active_space))
     if rotated:
         _refuse_qp_with_a_basis(sigma_energies)
+    if coh == 'dynamic':
+        _refuse_dynamic_coh(low, screening, rotated)
     chans = _channels(low, active_space)
     vt = _two_body_blocks(screening_correction(low, active_space, screening),
                           chans)
@@ -491,10 +497,17 @@ def downfold(low, active_space, screening='crpa', sigma=None,
         recorded.update({name: value for name, value in checks.items()
                          if name in names})
     coh_blocks = None
-    if coh is not None:
+    if coh == 'static':
         coh_blocks = static_coulomb_hole(vt)
-        if 'coh' in names:
-            recorded['coh'] = _per_channel(list(coh_blocks))
+    elif coh == 'dynamic':
+        # stacklevel 4, as for Sigma_bar^E above
+        coh_blocks, coh_records = dynamic_coulomb_hole(
+            low, active_space, screening, sigma, vt, sigma_energies,
+            stacklevel=4)
+        recorded.update({name: value for name, value in coh_records.items()
+                         if name in names})
+    if coh is not None and 'coh' in names:
+        recorded['coh'] = _per_channel(list(coh_blocks))
     e_c_hybridization = 0.0
     if hybridization and rotated:
         e_c_hybridization = (hybridized_correlation_energy(
@@ -525,6 +538,150 @@ def static_coulomb_hole(vtilde):
         a = 0.5 * np.einsum('tppu->tu', v)
         out.append(0.5 * (a + a.T))
     return tuple(out)
+
+
+# How the checks of coh='dynamic' name what they check (`_CheckTarget`).
+_COH_TERM = 'the Coulomb hole of the active lines'
+_COH_SYMBOL = "the Coulomb hole B (coh='dynamic')"
+
+
+def dynamic_coulomb_hole(low, active_space, screening, sigma, vt,
+                         sigma_energies='mf', stacklevel=3):
+    """(blocks, records): the frequency-dependent Coulomb hole of the active
+    lines, one (n_act, n_act) array per spin channel, and its records.
+
+    The one-body term iG^A vt^eff of the downfolded self-energy with the
+    dynamic residual screening W_r(omega) in place of the static vt (the
+    CI's interaction stays v_eff = v + vt): the pole sum of iG^A (W_r - v)
+    over the active orbitals p as intermediate states, minus the screened
+    exchange the CI already holds through v_eff,
+
+        S_tu(e) = sum_{p in A, n} w_ntp w_nup / (e - eps_p + sgn_p Omega_n)
+                  + sum_{p in A_occ} vt_(tp|pu),
+
+    reduced by `sigma` as Sigma_bar^E is ('averaged': 1/2 [S_tu(eps_t) +
+    S_tu(eps_u)]; 'srg': Eq. 44 at srg_s on the pole sum), at the active
+    energies of `sigma_energies` (`_active_energies`) and the mean-field
+    energies eps_p of G^A. Omega_n and w are the residual RPA's
+    (`_residual_modes`); for crpa_ph the residues are zero where (t, p) is
+    not a ph pair (`_ph_pair_mask`), as its vt is. With the modes pushed to
+    infinity at fixed vt it is `static_coulomb_hole`, 1/2 sum_p vt_(tp|pu).
+
+    Zero, and nothing built, for screening='bare' (vt = 0, W_r = v) and when
+    no residual pair is left (every orbital active). The checks of
+    Sigma_bar^E run on the pole sum with the active orbitals as the internal
+    ones and the residual Omega_min (`_check_sigma`, target 'coh'): the
+    near-pole warning (a deep active occupied orbital falls below
+    max eps_{A_occ} - Omega_min, the active space's own satellite), the
+    refusal of a value that is not finite, the 'coh_poles' record.
+
+    records: 'coh_static' (A on the same vt), 'coh_parts' ({'dynamic':
+    the reduced pole sum, 'sex': sum_{p in A_occ} vt_(tp|pu)}, B their
+    symmetrized sum), 'coh_poles' (the 'sigma_poles' record of the checks,
+    with 'omega_min', 'omega_min_source' and 'wr', the W_r path; None when
+    nothing was built). stacklevel: where the warnings point, counted from
+    this function. casida with canonical orbitals; vt as `downfold` builds
+    it (`_two_body_blocks`)."""
+    chans = _channels(low, active_space)
+    settings = numerics_or_default(low.numerics).downfolding
+    same = (vt[0],) if len(vt) == 1 else (vt[0], vt[2])
+    sexes = []
+    for v, chan in zip(same, chans):
+        k = chan.active_space.n_act_occ
+        a = np.einsum('tppu->tu', v[:, :k, :k, :])
+        sexes.append(0.5 * (a + a.T))
+    records = {'coh_static': _per_channel(list(static_coulomb_hole(vt)))}
+    residual = [~active_pair_mask(c.active_space) for c in chans]
+    if (screening == 'bare' or chans[0].active_space.n_act == 0
+            or not any(r.any() for r in residual)):
+        zeros = [np.zeros((c.active_space.n_act,) * 2) for c in chans]
+        records['coh_parts'] = {'dynamic': _per_channel(zeros),
+                                'sex': _per_channel(zeros)}
+        records['coh_poles'] = None
+        return tuple(zeros), records
+    if low.mode != 'casida':
+        raise NotImplementedError(
+            f"coh='dynamic' is not built on mode={low.mode!r} yet: use "
+            f"mode='casida'.")
+    modes = _residual_modes(low, chans)
+    eps_eval = _active_energies(low, chans, sigma_energies)
+    tile = _sigma_tile_gb(low.numerics)
+    dyns, sigmas = [], []
+    for chan, w, e_eval in zip(chans, modes.residues, eps_eval):
+        if screening == 'crpa_ph':
+            w = w * _ph_pair_mask(chan)[None]
+        n = chan.active_space.n_act
+        e_act = chan.eps[chan.active_space.act]
+        occ = np.arange(n) < chan.active_space.n_act_occ
+        dyn = _coh_pole_sum(w, e_eval, e_act, occ, modes.omega, sigma,
+                            settings.srg_s, tile)
+        srg_inf = None
+        if sigma == 'srg' and settings.srg_s is not None:
+            srg_inf = _coh_pole_sum(w, e_eval, e_act, occ, modes.omega,
+                                    sigma, None, tile)
+        dyns.append(dyn)
+        sigmas.append(_SigmaE(dyn, e_eval, _PoleSum(
+            w, e_act, occ, modes.omega, settings.srg_s, srg_inf)))
+    omega_min = float(modes.omega[0]) if len(modes.omega) else None
+    target = _CheckTarget(internal='act', omega_min=omega_min,
+                          term=_COH_TERM, symbol=_COH_SYMBOL, short='B',
+                          prefix='coh')
+    checks = _check_sigma(low, chans, sigma, settings, sigmas,
+                          stacklevel + 1, target)
+    records['coh_poles'] = dict(checks['coh_poles'], omega_min=omega_min,
+                                omega_min_source='residual modes', wr=None)
+    records['coh_parts'] = {'dynamic': _per_channel(dyns),
+                            'sex': _per_channel(sexes)}
+    blocks = []
+    for dyn, sex in zip(dyns, sexes):
+        b = dyn + sex
+        blocks.append(0.5 * (b + b.T))
+    return tuple(blocks), records
+
+
+def _coh_pole_sum(w, eps_eval, eps_act, occupied_act, omega, sigma, srg_s,
+                  tile_gb=None):
+    """The reduced pole sum of `dynamic_coulomb_hole` (n_act, n_act): the
+    residues w (nexc, n_act, n_act) of the residual RPA between the active
+    orbitals, evaluated at eps_eval with the active orbitals as the
+    intermediate states (energies eps_act, occupied_act which are
+    occupied), by `averaged_self_energy` or, for 'srg', `srg_self_energy`
+    at srg_s (None: s = inf)."""
+    if sigma == 'srg':
+        return _srg_pair(w, eps_eval, eps_act, occupied_act, omega, srg_s,
+                         tile_gb)[0]
+    return averaged_self_energy(w, eps_eval, eps_act, occupied_act, omega)
+
+
+def _ph_pair_mask(chan):
+    """(n_act, n_act) bool: True where one of t, p is an active occupied
+    and the other an active virtual orbital (occupied first), the pairs on
+    which crpa_ph keeps the residual screening."""
+    space = chan.active_space
+    occ = np.arange(space.n_act) < space.n_act_occ
+    return occ[:, None] != occ[None, :]
+
+
+def _refuse_dynamic_coh(low, screening, rotated):
+    """Refuse (NotImplementedError) coh='dynamic' where it is not defined
+    or not built: mRPA (no residual RPA, so no W_r(omega)), space-time, and
+    a rotated basis on casida (the residual modes are of the canonical
+    pairs). Called by `downfold` before anything is built."""
+    if screening == 'mrpa':
+        raise NotImplementedError(
+            "coh='dynamic' needs the residual screening W_r(omega), which "
+            "mRPA does not define (its v_eff keeps the full RPA's zeroth "
+            "moment, with no residual RPA behind it); coh='static' works "
+            "with screening='mrpa'.")
+    if low.mode == 'space-time':
+        raise NotImplementedError(
+            "coh='dynamic' is not built on mode='space-time': use "
+            "mode='imagfrequency', or mode='casida' for canonical orbitals.")
+    if low.mode == 'casida' and rotated:
+        raise NotImplementedError(
+            "coh='dynamic' on mode='casida' takes the residual RPA modes of "
+            "the canonical pairs, which an active space on a rotated "
+            "orbital basis does not have: use mode='imagfrequency'.")
 
 
 def _refuse_qp_with_a_basis(sigma_energies):
