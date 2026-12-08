@@ -654,7 +654,6 @@ def _coh_casida(low, chans, screening, sigma, settings, eps_eval):
     read (`_PoleSum` with the active orbitals as the internal ones and, for
     'srg' at a finite s, the undamped sum), and the residual Omega_min."""
     modes = _residual_modes(low, chans)
-    tile = _sigma_tile_gb(low.numerics)
     dyns, sigmas = [], []
     for chan, w, e_eval in zip(chans, modes.residues, eps_eval):
         if screening == 'crpa_ph':
@@ -663,11 +662,11 @@ def _coh_casida(low, chans, screening, sigma, settings, eps_eval):
         e_act = chan.eps[chan.active_space.act]
         occ = np.arange(n) < chan.active_space.n_act_occ
         dyn = _coh_pole_sum(w, e_eval, e_act, occ, modes.omega, sigma,
-                            settings.srg_s, tile)
+                            settings.srg_s, low.numerics)
         srg_inf = None
         if sigma == 'srg' and settings.srg_s is not None:
             srg_inf = _coh_pole_sum(w, e_eval, e_act, occ, modes.omega,
-                                    sigma, None, tile)
+                                    sigma, None, low.numerics)
         dyns.append(dyn)
         sigmas.append(_SigmaE(dyn, e_eval, _PoleSum(
             w, e_act, occ, modes.omega, settings.srg_s, srg_inf)))
@@ -676,16 +675,16 @@ def _coh_casida(low, chans, screening, sigma, settings, eps_eval):
 
 
 def _coh_pole_sum(w, eps_eval, eps_act, occupied_act, omega, sigma, srg_s,
-                  tile_gb=None):
+                  numerics=None):
     """The reduced pole sum of `dynamic_coulomb_hole` (n_act, n_act): the
     residues w (nexc, n_act, n_act) of the residual RPA between the active
     orbitals, evaluated at eps_eval with the active orbitals as the
     intermediate states (energies eps_act, occupied_act which are
     occupied), by `averaged_self_energy` or, for 'srg', `srg_self_energy`
-    at srg_s (None: s = inf)."""
+    at srg_s (None: s = inf), in blocks of `_sigma_tile_gb(numerics)`."""
     if sigma == 'srg':
         return _srg_pair(w, eps_eval, eps_act, occupied_act, omega, srg_s,
-                         tile_gb)[0]
+                         _sigma_tile_gb(numerics))[0]
     return averaged_self_energy(w, eps_eval, eps_act, occupied_act, omega)
 
 
