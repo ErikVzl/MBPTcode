@@ -72,6 +72,8 @@ def test_every_choice_moves_the_identity(section, name):
         other = 'calibrate'
     if (section, name) == ('downfolding', 'coh_wr'):
         other = 'dyson'
+    if (section, name) == ('downfolding', 'bare_integrals'):
+        other = 'exact'
     if (section, name) == ('evgw', 'damping'):
         other = 0.5
     if (section, name) == ('qp', 'select'):

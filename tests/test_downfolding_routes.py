@@ -352,11 +352,12 @@ def test_ec_active_casida_diagnostic(s):
                                         screening=s, sigma=None)
     en_c = ham_c.energies
     assert abs(rec['casida'] - en_c.e_c_active) < 1e-8
-    assert set(ham.diagnostics) == {'static_defect', 'ec_active_casida'}
+    assert set(ham.diagnostics) == {'static_defect', 'ec_active_casida',
+                                   'bare_integrals'}
     ham = build_effective_hamiltonian(low, a, screening=s,
                                       diagnostics=('ec_active_casida',),
                                       sigma=None)
-    assert list(ham.diagnostics) == ['ec_active_casida']
+    assert list(ham.diagnostics) == ['ec_active_casida', 'bare_integrals']
 
 
 def _same(a, b):

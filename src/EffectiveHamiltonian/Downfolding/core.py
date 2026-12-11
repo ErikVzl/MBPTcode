@@ -3,14 +3,16 @@
 The occupied orbitals outside the active space (ActiveSpace.env_occ) are a
 frozen core: its mean field enters h_eff as the core Fock operator on the
 active orbitals (`core_fock`), and its own energy enters E_0 (`core_energy`).
-Both read one exact J/K build of the core (`core_jk`); `core_terms` makes
-that build once and returns both, as the `Core` record. The core is the
-same for every low-level method. Every quantity is per spin channel
-(spin.py).
+Both read one J/K build of the core (`core_jk`), on the mean field's density
+fit or on the exact 4-centre integrals (numerics.downfolding.bare_integrals,
+chosen by the driver); `core_terms` makes that build once and returns both,
+as the `Core` record. The core is the same for every low-level method.
+Every quantity is per spin channel (spin.py).
 """
 from dataclasses import dataclass
 
 import numpy as np
+from pyscf.df import df_jk
 from pyscf.scf.hf import get_jk
 
 from .spin import spin_weight
@@ -28,53 +30,65 @@ class Core:
     e_exchange: float
 
 
-def core_terms(mol, hcore_ao, mo, spaces):
-    """The `Core` of the inactive orbitals of `spaces`, from one J/K build.
+def core_terms(mol, hcore_ao, mo, spaces, with_df=None):
+    """The `Core` of the inactive orbitals of `spaces`, from one J/K build
+    (`core_jk`: exact for with_df None, else on the density fit with_df).
     mo = (C,) or (C_a, C_b), spaces likewise; hcore_ao is the AO core
     Hamiltonian."""
-    jk = core_jk(mol, mo, spaces)
+    jk = core_jk(mol, mo, spaces, with_df=with_df)
     fock = core_fock(mol, hcore_ao, mo, spaces, jk=jk)
     return Core(fock, *core_energy(mol, hcore_ao, mo, spaces, jk=jk))
 
 
-def core_jk(mol, mo, spaces):
+def core_jk(mol, mo, spaces, with_df=None):
     """(dms, j, k): the inactive densities D_I^sigma = C_I C_I^T of the spin
     channels, one electron per spin orbital, as one (nchannel, nao, nao)
     array; the Coulomb matrix J[D_I] of the whole core, D_I = D_I^a + D_I^b
     (2 D_I^sigma of the one restricted channel); and the exchange matrices
     K[D_I^sigma], one per channel.
 
-    J and K are the exact 4-centre ones of `mol`: the bare v of the effective
-    Hamiltonian is never density fitted. One build serves both `core_fock`
-    and `core_energy`, which take it as `jk`; with no inactive
-    orbital nothing is built. mo = (C,) or (C_a, C_b), spaces likewise.
+    with_df: None, the exact 4-centre J and K of `mol` (pyscf's `get_jk`);
+    or a pyscf density-fitting object, the mean field's own `mf.with_df`,
+    whose J and K of the densities are the fitted ones (`df_jk.get_jk`). The
+    driver hands the fit in under numerics.downfolding.bare_integrals='df'
+    (the default) when the mean field has one, and None under 'exact' or
+    without a fit (`build_effective_hamiltonian`): the core stands on the
+    same integrals as the bare v of `two_body.active_eri`. One build serves
+    both `core_fock` and `core_energy`, which take it as `jk`; with no
+    inactive orbital nothing is built. mo = (C,) or (C_a, C_b), spaces
+    likewise.
     """
     weight = spin_weight(mo)
     dms = np.array([c[:, p.env_occ] @ c[:, p.env_occ].T
                     for c, p in zip(mo, spaces)])
     if not any(len(p.env_occ) for p in spaces):
         return dms, np.zeros_like(dms[0]), tuple(np.zeros_like(d) for d in dms)
-    vj, vk = get_jk(mol, dms)
+    if with_df is None:
+        vj, vk = get_jk(mol, dms)
+    else:
+        vj, vk = df_jk.get_jk(with_df, dms, hermi=1)
     return dms, weight * sum(vj), tuple(vk)
 
 
-def core_fock(mol, hcore_ao, mo, spaces, jk=None):
+def core_fock(mol, hcore_ao, mo, spaces, jk=None, with_df=None):
     """One (n_act, n_act) array per spin channel: the Fock operator of the
     inactive core on the active orbitals.
 
     f^sigma = h + J[D_I] - K[D_I^sigma] with D_I^sigma = C_I C_I^T the
     inactive density of one spin (one electron per spin orbital) and D_I the
     whole core's, so a restricted reference gives
-    h_tu + sum_{i in I} [2(tu|ii) - (ti|iu)]. J and K are the exact ones of
-    `core_jk`, built here unless handed in as `jk`. mo = (C,) or
-    (C_a, C_b), spaces likewise; hcore_ao is the AO core Hamiltonian.
+    h_tu + sum_{i in I} [2(tu|ii) - (ti|iu)]. J and K are those of
+    `core_jk`, built here (exact for with_df None, else on the fit with_df)
+    unless handed in as `jk`. mo = (C,) or (C_a, C_b), spaces likewise;
+    hcore_ao is the AO core Hamiltonian.
     """
-    _, j, vk = core_jk(mol, mo, spaces) if jk is None else jk
+    _, j, vk = (core_jk(mol, mo, spaces, with_df=with_df) if jk is None
+                else jk)
     return tuple(c[:, p.act].T @ (hcore_ao + j - k) @ c[:, p.act]
                  for c, p, k in zip(mo, spaces, vk))
 
 
-def core_energy(mol, hcore_ao, mo, spaces, jk=None):
+def core_energy(mol, hcore_ao, mo, spaces, jk=None, with_df=None):
     """(e_core, e_hartree, e_exchange): the one-electron, Hartree and exchange
     energies of the inactive core.
 
@@ -82,13 +96,15 @@ def core_energy(mol, hcore_ao, mo, spaces, jk=None):
     e_hartree  = 1/2 sum_s Tr[J[D_I] D_I^s]
     e_exchange = -1/2 sum_s Tr[K[D_I^s] D_I^s]
     with D_I the whole core's density, the sums over both spins (twice the
-    one restricted channel), on the exact J and K of `core_jk`, built
-    here unless handed in as `jk`. Restricted: e_core = 2 sum_i h_ii,
+    one restricted channel), on the J and K of `core_jk`, built here (exact
+    for with_df None, else on the fit with_df) unless handed in as `jk`.
+    Restricted: e_core = 2 sum_i h_ii,
     e_hartree = 2 sum_ij (ii|jj), e_exchange = -sum_ij (ij|ji). With every
     occupied orbital inactive, E_nuc plus the three is the HF energy.
     """
     weight = spin_weight(mo)
-    dms, j, vk = core_jk(mol, mo, spaces) if jk is None else jk
+    dms, j, vk = (core_jk(mol, mo, spaces, with_df=with_df) if jk is None
+                  else jk)
     e_core = weight * sum(np.einsum('ij,ji->', hcore_ao, d) for d in dms)
     e_hartree = 0.5 * weight * sum(np.einsum('ij,ji->', j, d) for d in dms)
     e_exchange = -0.5 * weight * sum(np.einsum('ij,ji->', k, d)

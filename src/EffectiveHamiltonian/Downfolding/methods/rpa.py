@@ -1430,7 +1430,8 @@ def _active_v(low, chans):
     low.factors or low.eri, and on space-time the ISDF v of
     `active_pair_factors`.
 
-    Not the exact v of H_eff (`two_body.active_eri`): E_c^A, W^A and the
+    Not the bare v of H_eff (`two_body.active_eri`, exact or on the mean
+    field's fit by numerics.downfolding.bare_integrals): E_c^A, W^A and the
     static defect take the integrals the full RPA was solved with,
     so that the double counting cancels against E_c and W."""
     n = chans[0].active_space.n_act

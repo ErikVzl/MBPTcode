@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from src.Base.numerics.numerics import numerics_or_default
+from src.Base.numerics.numerics import NumericsMismatch, numerics_or_default
 
 from ..spin import channels_of
 from ..low_level import DownfoldingTerms
@@ -30,12 +30,31 @@ class HFLowLevel:
     numerical_flags: list = field(default_factory=list)
 
     def settings(self, numerics):
-        """The Numerics a build on this result uses: the defaults. HF keeps
-        none and takes none: a given `numerics` is refused (TypeError), as
-        every option of this method is."""
-        if numerics is not None:
-            _no_options({'numerics': numerics})
-        return numerics_or_default(None)
+        """The Numerics a build on this result uses: the defaults when
+        `numerics` is None, else `numerics` itself, which may differ from
+        the defaults in its downfolding section (what the general layer and
+        the Delta solvers read: the cut check, bare_integrals, the settings
+        of Delta; the Sigma^E ones are read by nothing here) and in its
+        layout (the memory limit of the dense Delta methods among them).
+        HF keeps no numerics of its own, so any other difference from the
+        defaults is refused (NumericsMismatch, a ValueError, naming the
+        fields): nothing of HF would read it."""
+        if numerics is None:
+            return numerics_or_default(None)
+        held = numerics_or_default(None).values()
+        asked = numerics.values()
+        differ = [f'{section}.{name}' for section in held
+                  if section not in ('downfolding', 'layout')
+                  for name in held[section]
+                  if held[section][name] != asked[section][name]]
+        if differ:
+            raise NumericsMismatch(
+                f"method={METHOD!r}: the numerics of a build can differ from "
+                f"the defaults in numerics.downfolding (the settings of the "
+                f"general layer and of Delta) and numerics.layout (memory "
+                f"and tiling) alone; these differ in {', '.join(differ)}, "
+                f"which HF does not read.")
+        return numerics
 
 
 def _no_options(opts):
@@ -51,19 +70,22 @@ def run(mf, **opts):
     return HFLowLevel(mf=mf)
 
 
-def downfold(low, active_space, hybridization=False, **opts):
+def downfold(low, active_space, hybridization=False, numerics=None, **opts):
     """The DownfoldingTerms of HF: vtilde = 0 on the n_act active orbitals of
     `active_space`, one block for the ActiveSpace of a restricted reference and
     the three (aa, ab, bb) for the pair of an unrestricted one; no static
     self-energy, every correlation energy zero, and the full double counting
-    (of a zero vtilde). HF takes no options. An active space with an
-    orbital basis is taken like any other: the terms are zeros, and the
-    general layer rotates the orbitals.
+    (of a zero vtilde). HF takes no options but the build's numerics. An
+    active space with an orbital basis is taken like any other: the terms
+    are zeros, and the general layer rotates the orbitals.
 
     hybridization: what the general layer passes, True when it built the
         coupling of a rotated basis (Delta on). HF has no correlation
         energy, of the decoupled active space or of the hybridized one, so
-        e_c_hybridization is 0.0 either way."""
+        e_c_hybridization is 0.0 either way.
+    numerics: what the general layer passes when the build was given a
+        Numerics (`HFLowLevel.settings` resolved it); HF reads nothing of
+        it, the general layer reads its downfolding section."""
     _no_options(opts)
     parts = channels_of(active_space)
     n_act = parts[0].n_act

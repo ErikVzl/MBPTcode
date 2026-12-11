@@ -280,7 +280,8 @@ def test_qp_energies_diagnostic_is_left_out_with_a_basis(mf):
 def test_settings_of_the_build(low, low_hf):
     """`settings`: the numerics a build uses; the RPA record lets the
     downfolding and the layout section differ from the run's, refuses any
-    other difference; the HF record has none to take."""
+    other difference; the HF record, which keeps no numerics, lets the same
+    two sections differ from the defaults and refuses any other."""
     assert low.settings(None) == Numerics()
     own = Numerics(downfolding={'no_cut_warn': 1e-3},
                    layout={'tile_gb': 0.5})
@@ -288,8 +289,9 @@ def test_settings_of_the_build(low, low_hf):
     with pytest.raises(NumericsMismatch, match='numerics.downfolding'):
         low.settings(Numerics(quadrature={'npade': 12}))
     assert low_hf.settings(None) == Numerics()
-    with pytest.raises(TypeError, match='takes no options'):
-        low_hf.settings(own)
+    assert low_hf.settings(own) is own
+    with pytest.raises(NumericsMismatch, match='quadrature.npade'):
+        low_hf.settings(Numerics(quadrature={'npade': 12}))
 
 
 

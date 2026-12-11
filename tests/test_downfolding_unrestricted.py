@@ -38,6 +38,7 @@ import pytest
 from pyscf import fci, gto, mcscf, scf
 from pyscf.gw import urpa
 from src.Base.numerics.constants import DOWNFOLDING_SRG_S
+from src.Base.numerics.numerics import Numerics
 from src.Base.pyscf import pyscf_interface
 from src.EffectiveHamiltonian.Downfolding import (build_effective_hamiltonian,
                                                   run_low_level)
@@ -60,6 +61,11 @@ from tests.downfolding_oracle import (CH2, NH, OH, active_pairs_so, drpa_so,
                                       vtilde_crpa, vtilde_crpa_uhf,
                                       vtilde_mrpa, vtilde_mrpa_uhf,
                                       w0_minus_v, w0_minus_v_so, water)
+
+#: a build whose bare integrals are the exact ones on a density-fitted mean
+#: field (numerics.downfolding.bare_integrals; the default 'df' takes them
+#: from the mean field's fit)
+EXACT_BARE = Numerics(downfolding={'bare_integrals': 'exact'})
 
 
 # run_low_level warns of a spin-contaminated or internally unstable UHF/UKS
@@ -1324,7 +1330,7 @@ def test_diagnostics_and_flags_for_two_spins(oh, oh_low):
     assert abs(poles['srg_damping'] - moved) < 1e-9
     ham = build_effective_hamiltonian(low, spaces, diagnostics=None)
     en = ham.energies
-    assert ham.diagnostics == {}
+    assert set(ham.diagnostics) == {'bare_integrals'}
 
 
 # --- mRPA: the interaction that keeps the zeroth moment ------------------------
@@ -1492,7 +1498,9 @@ def test_density_fitted_uhf_through_the_driver():
     df=True is the exact v in three-index form). Every RPA quantity is
     compared with the oracle fed with that fitted v, built here by pyscf
     from the auxiliary basis: E_c, vtilde for crpa, crpa_ph and mrpa, E_c^A,
-    the static defect (zero for crpa) and Sigma_bar^E in both forms. The
+    the static defect (zero for crpa) and Sigma_bar^E in both forms. Built
+    with bare_integrals='exact' (the default, 'df', would take them from the
+    fit, tests/test_downfolding_bare_integrals.py), the
     bare v of H_eff and the core Fock operator stay exact: v_eff is the
     exact active integrals plus the fitted vtilde, h_eff has the exact f,
     and the reference determinant has the energy of the exact HF expression
@@ -1542,7 +1550,8 @@ def test_density_fitted_uhf_through_the_driver():
         e_ref, defect_ref = _oracle_active_rpa(
             so, tuple(x + y for x, y in zip(v_fit, vt)))
         ham = build_effective_hamiltonian(low, spaces,
-                                          screening=screening)
+                                          screening=screening,
+                                          numerics=EXACT_BARE)
         g_eff, sp, en = ham.g_eff, ham.space, ham.energies
         assert abs(en.e_c_active - e_ref) < 1e-9
         assert abs(ham.diagnostics['static_defect'] - defect_ref) < 1e-9
@@ -1572,7 +1581,7 @@ def test_density_fitted_uhf_through_the_driver():
     # h_eff with Sigma^E: the exact f, the Hartree double counting of the
     # fitted vtilde, and Sigma_bar on the fitted W
     ham2 = _quiet(build_effective_hamiltonian, low, spaces,
-                  screening='crpa', sigma='srg')
+                  screening='crpa', sigma='srg', numerics=EXACT_BARE)
     g_eff, sp, en = ham2.g_eff, ham2.space, ham2.energies
     h_so, _ = spin_orbital_integrals(mf.mol, *mf.mo_coeff)
     occ_env = list(spaces[0].env_occ) + list(nmo + spaces[1].env_occ)

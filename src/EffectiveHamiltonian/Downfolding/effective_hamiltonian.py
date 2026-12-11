@@ -10,11 +10,12 @@ The driver knows no method: it reaches them through `LOW_LEVEL` and reads
 only the `DownfoldingTerms` a method hands back. The mean-field object alone
 decides the number of spin channels. A restricted reference (RHF/RKS) is ONE
 channel (the orbitals, the `ActiveSpace`, one vtilde), and everything is
-computed once: one exact J/K build of the inactive core, shared by the core
+computed once: one J/K build of the inactive core, shared by the core
 Fock operator and the environment energy, and one integral transformation of
-the active block. An unrestricted one (UHF/UKS) is two, alpha and beta, each
-with its own orbitals, occupied count and active space, also when the two
-coincide:
+the active block, both on the mean field's density fit or on the exact
+integrals (numerics.downfolding.bare_integrals, `_bare_density_fit`). An
+unrestricted one (UHF/UKS) is two, alpha and beta, each with its own
+orbitals, occupied count and active space, also when the two coincide:
 
     low = run_low_level(uhf, method='hf')
     h = build_effective_hamiltonian(low, (space_alpha, space_beta))
@@ -140,6 +141,23 @@ def _settings(low, numerics):
         numerics)
 
 
+def _bare_density_fit(mf, settings):
+    """(with_df, record): the density fit the bare integrals of a build are
+    taken from, and diagnostics['bare_integrals'].
+
+    numerics.downfolding.bare_integrals 'df' takes the mean field's own fit,
+    `mf.with_df`, when it has one; 'exact', or a mean field without a fit,
+    gives None, the exact 4-centre integrals. record = {'requested': the
+    setting, 'used': 'df' or 'exact', 'auxbasis': the fit's auxiliary basis
+    as its object names it (None when exact)}."""
+    requested = settings.downfolding.bare_integrals
+    with_df = getattr(mf, 'with_df', None) if requested == 'df' else None
+    return with_df, {'requested': requested,
+                     'used': 'exact' if with_df is None else 'df',
+                     'auxbasis': (None if with_df is None
+                                  else getattr(with_df, 'auxbasis', None))}
+
+
 def _require_basis_of(space, mo, which):
     """Refuse (ValueError) an orbital basis that does not fit its active
     space (occupied count, shape of the rotation) or was built on other
@@ -249,7 +267,10 @@ class DownfoldedHamiltonian:
         reference spin_overlap).
     energies: the `Energies`, every term of E_0; energies.e0 is the constant
         of the model with Delta, energies.e0_without_delta that of g_eff.
-    diagnostics: the low-level method's checks, keyed by name.
+    diagnostics: the low-level method's checks, keyed by name, and the
+        general layer's own entries: 'bare_integrals' always (which
+        integrals the bare v, the core and the coupling stand on), and
+        'fock_coupling' when the coupling is built.
     numerical_flags: the named flags behind this Hamiltonian
         (src.Base.numerical_flags), each {'flag': name, 'message': text};
         empty for a clean result.
@@ -726,18 +747,32 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
     Every term of energies is the total over both spins.
 
     h_eff = f - t^DC (+ Sigma_bar + COH) with f the Fock operator of the
-    inactive core, v_eff = v + vtilde with v the exact active integrals; the
+    inactive core, v_eff = v + vtilde with v the bare active integrals; the
     method supplies vtilde, Sigma_bar, the Coulomb hole COH of the active
     lines (method 'rpa', coh='static' or 'dynamic'), the correlation-energy
     pair and the double-counting mode. method_opts go to the method's
     `downfold`.
 
+    The bare integrals, v (`two_body.active_eri`), the J and K of the core
+    behind f and the environment terms of E_0 (`core.core_jk`) and those of
+    the bare Fock operator of the coupling (`hybridization.fock_coupling`),
+    come from numerics.downfolding.bare_integrals: 'df', the default, takes
+    them from the mean field's own density fit, mf.with_df; 'exact', and a
+    mean field without a fit under 'df', from the exact 4-centre integrals,
+    which is what every build did before the setting existed. The exact
+    ones were 97% of a benzene/aug-cc-pVTZ build, and the fit moved its
+    excitation energies by at most 0.5 meV (DOWNFOLDING_BARE_INTEGRALS).
+    diagnostics['bare_integrals'] = {'requested': the setting, 'used': 'df'
+    or 'exact', 'auxbasis': the fit's auxiliary basis, None when exact} is
+    recorded on every build, whatever the method's `diagnostics` asks for.
+
     numerics: None, or the Numerics of this build, resolved once by the
     low-level record (`low.settings`): for method='rpa' it may differ from
     the run's in the downfolding and layout sections (refused otherwise,
-    NumericsMismatch) and is handed to `downfold`; method='hf' takes none
-    (TypeError). The general layer reads the cut check's
-    downfolding.no_cut_warn from it.
+    NumericsMismatch) and is handed to `downfold`; for method='hf', which
+    keeps none, it may differ from the defaults in those two sections
+    (refused otherwise, NumericsMismatch). The general layer reads the cut
+    check's downfolding.no_cut_warn and bare_integrals from it.
 
     An ActiveSpace with an orbital basis (`OrbitalBasis`, natural orbitals)
     indexes the orbitals of that basis made semicanonical in each of its
@@ -864,17 +899,20 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
             low, spaces if unrestricted else spaces[0], **method_opts)
         _check_terms(terms, method, unrestricted)
 
-        core = core_terms(mol, mf.get_hcore(), mo, spaces)
+        with_df, bare_record = _bare_density_fit(mf, settings)
+        core = core_terms(mol, mf.get_hcore(), mo, spaces, with_df=with_df)
         dc = double_counting(terms, tuple(s.n_act_occ for s in spaces))
         h_eff = effective_one_body(core.fock, dc.hartree, dc.exchange,
                                    dc.mode, terms.sigma_bar, terms.coh)
         v_eff = effective_interaction(
-            mol, tuple(c[:, s.act] for c, s in zip(mo, spaces)), terms.vtilde)
+            mol, tuple(c[:, s.act] for c, s in zip(mo, spaces)), terms.vtilde,
+            with_df=with_df)
         energies = assemble_energies(mf.energy_nuc(), core, dc, terms)
         # g_eff is the decoupled model, all three parts: its constant is
         # e0_without_delta, never e0 (zero_body.py)
         g_eff = pack(h_eff, v_eff, energies.e0_without_delta, spin_free)
         diagnostics = dict(terms.diagnostics)
+        diagnostics['bare_integrals'] = bare_record
         coupling = None
         if rotated and delta:
             # one channel and spin_free: an unrestricted reference with a
@@ -884,7 +922,7 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
                 mf, mo[0], rotations[0], eps[0], spaces[0],
                 blocks=DELTA_BLOCKS[delta_blocks] if _blocks is None
                 else _blocks,
-                coupling=delta_coupling)
+                coupling=delta_coupling, with_df=with_df)
             # the environment's singles energy belongs to the coupled model:
             # in e0, not in e0_without_delta = g_eff[0] (packed above)
             energies = replace(energies, e_singles=coupling.e_singles)

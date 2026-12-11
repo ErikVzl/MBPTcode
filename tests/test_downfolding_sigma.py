@@ -512,10 +512,18 @@ def test_the_settings_of_sigma_can_change_per_hamiltonian(wat, low_exact):
         with pytest.raises(ValueError, match='numerics.downfolding'):
             build_effective_hamiltonian(low_exact, active_space, sigma='srg',
                                         numerics=wrong)
-    with pytest.raises(TypeError, match='takes no options'):
-        build_effective_hamiltonian(run_low_level(mf, method='hf'),
-                                    active_space,
-                                    numerics=other)
+    # HF keeps no numerics: a build on it takes a downfolding section (what
+    # the general layer and Delta read, bare_integrals among them; srg_s is
+    # read by nothing there) and refuses any other difference from the
+    # defaults
+    low_hf = run_low_level(mf, method='hf')
+    assert build_effective_hamiltonian(low_hf, active_space,
+                                       numerics=other).numerics is other
+    with pytest.raises(ValueError, match='imagfreq.nfreq'):
+        build_effective_hamiltonian(low_hf, active_space,
+                                    numerics=Numerics(
+                                        downfolding={'srg_s': 50.0},
+                                        imagfreq={'nfreq': 24}))
 
 
 def test_srg_term_at_an_exact_pole_is_zero():
@@ -638,7 +646,7 @@ def test_sigma_poles_diagnostic_and_warning(wat, low_exact, space):
         ham = build_effective_hamiltonian(low_exact, active_space,
                                           sigma='srg', diagnostics=())
         en = ham.energies
-    assert ham.diagnostics == {}
+    assert set(ham.diagnostics) == {'bare_integrals'}
     damped = [r for r in rec if r.category is rpa.SigmaDampingWarning]
     assert len(damped) == (1 if near else 0)
     assert not [r for r in rec if issubclass(r.category, RuntimeWarning)
@@ -950,7 +958,7 @@ def test_continuation_diagnostic_present(wat):
         ham = build_effective_hamiltonian(coarse, a, sigma='srg',
                                           diagnostics=())
         en = ham.energies
-    assert ham.diagnostics == {}
+    assert set(ham.diagnostics) == {'bare_integrals'}
 
 
 def _scaled_water(scale):

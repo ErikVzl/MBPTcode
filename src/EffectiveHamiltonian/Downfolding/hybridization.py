@@ -8,13 +8,17 @@ orbitals of the same space. That coupling, and nothing else, is what Delta
 folds:
 
     F_s  = T^T diag(eps) T               the reference's own operator
-    F    = C^T (h0 + J[D] - K[D]/2) C     the bare Fock operator, exact J, K
+    F    = C^T (h0 + J[D] - K[D]/2) C     the bare Fock operator, its J, K
+                                          those of the bare v (below)
            (spin s of an unrestricted reference: C^s^T (h0 + J[D_a + D_b]
            - K[D_s]) C^s, spec 6c; the coupling conserves spin, one per spin)
     lam_E, U_E = eigh F(E_v, E_v);  lam_I, U_I = eigh F(I, I)
     B_p  = F_s(A_v, E_v) U_E               an electron leaves the active space
     B_h  = F_s(A_o, I) U_I                 an electron enters it
 
+J and K are those of the rest of the bare Hamiltonian
+(numerics.downfolding.bare_integrals): from the mean field's own density fit
+under 'df', the default, when it has one, else exact four-centre ones.
 For canonical orbitals F_s is diagonal and the coupling is identically zero
 on any reference. X = F - F_s, the exchange part Sigma_x - v_xc of the bare
 Fock operator on a reference that is not HF, is not folded between active
@@ -24,11 +28,12 @@ That is the default, coupling='rotation'. coupling='bare' folds the blocks of
 the bare Fock operator itself instead: the rotation and X together, so that
 the coupling, the levels lam and the active one-body part (the core Fock
 operator, h_eff) all come from the one operator F. On HF the two are the
-same (with exact integrals; a density-fitted HF differs by its fit error,
-and a converged one by its SCF residual). On a reference that is not HF,
-'bare' is not zero for canonical orbitals: X couples them too, and a space
-that should fold it takes an orbital basis (the identity rotation for
-canonical orbitals).
+same, to the SCF residual of a converged HF; a density-fitted HF differs by
+its fit error when F is built on exact integrals (bare_integrals='exact'),
+and by its SCF residual alone when F is built on its own fit ('df'). On a
+reference that is not HF, 'bare' is not zero for canonical orbitals: X
+couples them too, and a space that should fold it takes an orbital basis
+(the identity rotation for canonical orbitals).
 
 With 'bare' every active row has a coupling on both sides (spec
 2026-12-07-fock-coupling): the particle side folds F(A, E_v) U_E, the
@@ -76,6 +81,7 @@ from typing import Optional
 
 import numpy as np
 from pyscf import scf
+from pyscf.df import df_jk
 from pyscf.scf.hf import get_jk
 
 from src.Base.numerics.numerics import numerics_or_default
@@ -167,8 +173,10 @@ class Coupling:
         environment orbitals ('av_ev', 'ao_i', 'ao_ev', 'i_av') and between
         the environment's occupied and virtual ones ('i_ev'): what Delta
         does not fold (0.0 for every block folded with 'bare'). Zero for an
-        HF mean field with exact integrals (to its SCF residual); the size
-        of the fit error on a density-fitted HF one.
+        HF mean field to its SCF residual when F stands on the integrals
+        of its SCF (exact ones for an HF without a fit; its own fit for a
+        density-fitted one, bare_integrals='df'); the size of the fit error
+        on a density-fitted HF whose F is exact (bare_integrals='exact').
     blocks: the blocks folded; the rows of a block not in `blocks` are zero.
     n_act_occ: the number of active occupied orbitals (the first rows).
     coupling: the operator b is taken from (COUPLINGS): 'rotation', F_s,
@@ -225,18 +233,25 @@ class Coupling:
 
 
 def fock_coupling(mf, mo_rotated, T, eps, active_space,
-                  blocks=COUPLING_BLOCKS, spin=None, coupling='rotation'):
+                  blocks=COUPLING_BLOCKS, spin=None, coupling='rotation',
+                  with_df=None):
     """The `Coupling` of one spin channel of the reference `mf`.
 
     mo_rotated = mo_coeff @ T are the orbitals of the active space, T its
     semicanonical rotation (`semicanonical_rotation`) and eps the canonical
     orbital energies of the reference, all of that channel. The bare Fock
-    operator is built with the exact four-centre J and K of `mf.mol`: from
-    D = mf.make_rdm1() for a restricted reference (spin=None), and for spin
-    s (0 alpha, 1 beta) of an unrestricted one from (D_a, D_b) =
-    mf.make_rdm1() as h0 + J[D_a + D_b] - K[D_s] (spec 6c). An unrestricted
-    reference without `spin`, or a restricted one with it, is refused
-    (ValueError). `blocks` is a subset of COUPLING_BLOCKS (all four by
+    operator is built from D = mf.make_rdm1() for a restricted reference
+    (spin=None), and for spin s (0 alpha, 1 beta) of an unrestricted one
+    from (D_a, D_b) = mf.make_rdm1() as h0 + J[D_a + D_b] - K[D_s] (spec
+    6c). Its J and K are the exact four-centre ones of `mf.mol` (pyscf's
+    `get_jk`, this module's name for it) for with_df None, the default, and
+    the fitted ones of a pyscf density-fitting object with_df otherwise
+    (`df_jk.get_jk`): the driver hands in the mean field's own `mf.with_df`
+    under numerics.downfolding.bare_integrals='df' (its default) when the
+    mean field has one, so that F stands on the same integrals as the core
+    Fock operator and the bare v of h_eff (`build_effective_hamiltonian`).
+    An unrestricted reference without `spin`, or a restricted one with it,
+    is refused (ValueError). `blocks` is a subset of COUPLING_BLOCKS (all four by
     default); the rows of a block not in it are zeroed, its norm reported.
     Rows: b_particle's active virtual rows 'av_ev' and active occupied rows
     'ao_ev', b_hole's active occupied rows 'ao_i' and active virtual rows
@@ -270,11 +285,17 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
         raise ValueError(f'unknown coupling blocks {unknown}; the blocks are '
                          f'{COUPLING_BLOCKS}.')
     space = active_space
+    if with_df is None:
+        def jk(dm):
+            return get_jk(mf.mol, dm)
+    else:
+        def jk(dm):
+            return df_jk.get_jk(with_df, dm, hermi=1)
     if unrestricted:
-        j, k = get_jk(mf.mol, np.asarray(mf.make_rdm1()))
+        j, k = jk(np.asarray(mf.make_rdm1()))
         fock = mf.get_hcore() + j[0] + j[1] - k[spin]
     else:
-        j, k = get_jk(mf.mol, mf.make_rdm1())
+        j, k = jk(mf.make_rdm1())
         fock = mf.get_hcore() + j - 0.5 * k
     F = mo_rotated.T @ fock @ mo_rotated
     F_s = T.T @ (np.asarray(eps)[:, None] * T)

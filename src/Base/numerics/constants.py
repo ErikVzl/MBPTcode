@@ -360,6 +360,22 @@ DOWNFOLDING_COH_CONTINUATION_MARGIN = DOWNFOLDING_CONTINUATION_MARGIN
 # 'dyson' rebuilds chi0 of the residual pairs at every point and takes one
 # Dyson step, the reference the Woodbury update is checked against.
 DOWNFOLDING_COH_WR = 'woodbury'
+# Where the bare integrals of the downfolded Hamiltonian come from: the bare
+# v on the active orbitals (`two_body.active_eri`), the J and K of the frozen
+# core (`core.core_jk`) and those of the bare Fock operator of the coupling
+# (`hybridization.fock_coupling`). 'df' takes them from the mean field's own
+# density fit (mf.with_df), when it has one; 'exact' from the exact
+# four-centre integrals, which a mean field without a fit keeps under 'df'
+# too. 'df' is the default because the exact ones are nearly all the cost
+# of a build at a size where the build matters: benzene/aug-cc-pVTZ (414
+# basis functions, P_6e6o), 97% of build_effective_hamiltonian (the active
+# ao2mo 54%, the coupling's J/K 26%, the core's 16%), and the fit on
+# aug-cc-pvtz-jkfit cut the build tenfold. Its error there: at most 0.5 meV
+# on the excitation energies (bare and Sigma_c couplings, CAN/CAN and
+# CAN/PROJ orbitals). With 'df' v stands on the same fit as the screening
+# vtilde of the fitted RPA, so v_eff = v + vtilde has both parts on one
+# fit, and their fit errors partly cancel.
+DOWNFOLDING_BARE_INTEGRALS = 'df'
 # Omega_min of the pole-free window on the numerical routes (imagfrequency,
 # space-time), which diagonalize nothing, is the lowest root of the full
 # Casida problem, found by a Lanczos iteration that never builds it

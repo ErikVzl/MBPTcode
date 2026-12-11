@@ -56,6 +56,7 @@ from src.Base.numerics.constants import (BSE_ADJOINTS, BSE_DAVIDSON_CONV_TOL,
                                          DAVIDSON_GUESS_FACTOR,
                                          DEFAULT_BROADENING_ETA,
                                          DEFAULT_NPADE, DEFAULT_TAU_TARGET,
+                                         DOWNFOLDING_BARE_INTEGRALS,
                                          DOWNFOLDING_CONTINUATION_MARGIN,
                                          DOWNFOLDING_COH_CONTINUATION_MARGIN,
                                          DOWNFOLDING_COH_WR,
@@ -638,7 +639,23 @@ class DownfoldingNumerics:
     comment of DOWNFOLDING_DELTA_REMAINDER_WARN), not a proof that a
     flagged energy is wrong.
 
-    Refused when built: srg_s that is not a finite positive number or None,
+    The bare integrals of the effective Hamiltonian (`Downfolding.
+    effective_hamiltonian.build_effective_hamiltonian`): bare_integrals,
+    where the bare v on the active orbitals (`two_body.active_eri`), the J
+    and K of the frozen core (`core.core_jk`) and those of the bare Fock
+    operator of the coupling (`hybridization.fock_coupling`) come from.
+    'df' (default DOWNFOLDING_BARE_INTEGRALS): from the mean field's own
+    density fit, mf.with_df, when it has one; a mean field without a fit
+    keeps the exact ones. 'exact': the exact four-centre integrals always,
+    as every build did before the setting existed. The exact ones were 97%
+    of a benzene/aug-cc-pVTZ build, and the fit (aug-cc-pvtz-jkfit, the
+    mean field's) moved its excitation energies by at most 0.5 meV (the
+    comment of DOWNFOLDING_BARE_INTEGRALS). The build records what it used
+    in diagnostics['bare_integrals'].
+
+    Refused when built: a bare_integrals other than 'df' or 'exact', a
+    coh_wr other than 'woodbury' or 'dyson', srg_s that is not a finite
+    positive number or None,
     a negative pole_margin, continuation_margin, no_cut_warn,
     delta_pole_warn, delta_weight_floor or delta_degenerate, a delta_conv
     or delta_linearization_warn that is not positive, a delta_conv that is not
@@ -662,8 +679,13 @@ class DownfoldingNumerics:
     delta_lanczos_depth: int = DOWNFOLDING_DELTA_LANCZOS_DEPTH
     delta_rank_tol: float = DOWNFOLDING_DELTA_RANK_TOL
     delta_remainder_warn: float = DOWNFOLDING_DELTA_REMAINDER_WARN
+    bare_integrals: str = DOWNFOLDING_BARE_INTEGRALS
 
     def __post_init__(self):
+        if self.bare_integrals not in ('df', 'exact'):
+            raise ValueError(f"bare_integrals={self.bare_integrals!r}: 'df' "
+                             "(the mean field's density fit) or 'exact' "
+                             "(the four-centre integrals)")
         if self.srg_s is not None and not (math.isfinite(self.srg_s)
                                            and self.srg_s > 0):
             raise ValueError(f'srg_s={self.srg_s!r}: a finite positive flow '

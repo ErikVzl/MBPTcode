@@ -336,16 +336,21 @@ def test_spin_orbital_g_eff_solves_the_same():
 
 
 def test_density_fitted_mean_field_still_exact():
-    """A density-fitted mean field gives only the orbitals: every integral of
-    H_eff is exact, so it is CASCI with exact integrals on the same orbitals,
-    built on a plain RHF object (a CASCI of the DF object would be a DF-CASCI)."""
+    """A density-fitted mean field built with bare_integrals='exact' gives
+    only the orbitals: every integral of H_eff is exact, so it is CASCI with
+    exact integrals on the same orbitals, built on a plain RHF object (a
+    CASCI of the DF object would be a DF-CASCI). Pinned to 'exact': the
+    default, 'df', takes the integrals from the mean field's fit
+    (tests/test_downfolding_bare_integrals.py)."""
     mol = water().mol
     mf = scf.RHF(mol).density_fit()
     mf.conv_tol = 1e-11
     mf.verbose = 0
     mf.run()
     active_space = ActiveSpace.from_counts(mf.mo_energy, 5, 2, 2)
-    ham = _hf_heff(mf, active_space)
+    ham = _hf_heff(mf, active_space,
+                   numerics=Numerics(downfolding={'bare_integrals': 'exact'}))
+    assert ham.diagnostics['bare_integrals']['used'] == 'exact'
     g, space = ham.g_eff, ham.space
     exact = scf.RHF(mol)
     exact.verbose = 0
@@ -457,8 +462,9 @@ def test_default_method_is_rpa(wat_rpa):
     ham = build_effective_hamiltonian(low, active_space)
     g, space, en = ham.g_eff, ham.space, ham.energies
     assert g[0] == en.e0 and en.e_c_full == low.e_c_full
-    # the default sigma=None (the paper's scheme) has no 'sigma_poles'
-    assert set(ham.diagnostics) == {'static_defect'}
+    # the default sigma=None (the paper's scheme) has no 'sigma_poles';
+    # 'bare_integrals' is the general layer's, recorded on every build
+    assert set(ham.diagnostics) == {'static_defect', 'bare_integrals'}
 
 
 @pytest.mark.parametrize('s', SCREENINGS_1)
@@ -549,12 +555,12 @@ def test_diagnostics_keyword(wat_rpa):
     mf, low, active_space = wat_rpa
     ham = build_effective_hamiltonian(low, active_space, diagnostics=())
     en = ham.energies
-    assert ham.diagnostics == {}
+    assert set(ham.diagnostics) == {'bare_integrals'}
     # None is no diagnostics, as (), not a TypeError
     ham = build_effective_hamiltonian(low, active_space, sigma='srg',
                                       diagnostics=None)
     en = ham.energies
-    assert ham.diagnostics == {}
+    assert set(ham.diagnostics) == {'bare_integrals'}
     with pytest.raises(ValueError, match="'static_defect', 'ec_active_casida'"):
         build_effective_hamiltonian(low, active_space, diagnostics=('nope',))
     # names that do not apply (casida, no sigma) are skipped, not zero
@@ -563,15 +569,15 @@ def test_diagnostics_keyword(wat_rpa):
         diagnostics=('sigma_poles', 'ec_active_casida',
                      'sigma_continuation'))
     en = ham.energies
-    assert ham.diagnostics == {}
+    assert set(ham.diagnostics) == {'bare_integrals'}
     ham = build_effective_hamiltonian(
         low, active_space, diagnostics=['Static-Defect', 'sigma_poles'],
         sigma=None)
     en = ham.energies
-    assert list(ham.diagnostics) == ['static_defect']
+    assert list(ham.diagnostics) == ['static_defect', 'bare_integrals']
     ham = build_effective_hamiltonian(low, active_space,
                                       diagnostics='static_defect')
-    assert list(ham.diagnostics) == ['static_defect']
+    assert list(ham.diagnostics) == ['static_defect', 'bare_integrals']
 
 
 def test_rpa_option_refusals(wat_rpa):
@@ -963,7 +969,7 @@ def test_the_result_is_one_record_that_solves_itself():
     low = run_low_level(mf, method='rpa')
     h = build_effective_hamiltonian(low, active_space)
     assert isinstance(h, effective_hamiltonian.DownfoldedHamiltonian)
-    assert set(h.diagnostics) == {'static_defect'}
+    assert set(h.diagnostics) == {'static_defect', 'bare_integrals'}
     assert h.numerical_flags == []
     assert not hasattr(h.energies, 'diagnostics')
     assert not hasattr(h.energies, 'numerical_flags')

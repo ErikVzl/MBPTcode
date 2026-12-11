@@ -369,7 +369,8 @@ def test_ec_active_casida_diagnostic(ref, screening):
                                         screening=screening, sigma=None)
     en_c = ham_c.energies
     assert abs(record['casida'] - en_c.e_c_active) < 1e-10
-    assert set(ham.diagnostics) == {'static_defect', 'ec_active_casida'}
+    assert set(ham.diagnostics) == {'static_defect', 'ec_active_casida',
+                                   'bare_integrals'}
     ham = build_effective_hamiltonian(
         _low(ref, 'imagfrequency'), _spaces(ref, 'occupied_only'),
         screening=screening, sigma=None)
@@ -562,7 +563,8 @@ def test_sigma_records_of_two_spins():
         en = ham.energies
     assert ham.numerical_flags == []
     assert set(ham.diagnostics) == {'static_defect', 'ec_active_casida',
-                                   'sigma_poles', 'sigma_continuation'}
+                                   'sigma_poles', 'sigma_continuation',
+                                   'bare_integrals'}
     poles = ham.diagnostics['sigma_poles']
     assert poles['window'] == rpa.pole_window(low, parts)
     assert poles['srg_s'] is None and poles['srg_damping'] == 0.0

@@ -138,13 +138,14 @@ Options of the RPA:
 | | `coh` | `None` (default), `'static'` or `'dynamic'`, with `sigma` set only: the Coulomb hole of the active lines, added to h_eff next to Sigma_bar; `'dynamic'` with the residual screening at its frequencies (casida canonical, imagfrequency; not mrpa), `'static'` its fast-mode limit ([below](#the-coulomb-hole-of-the-active-lines-coh)) |
 | | `sigma_energies` | `'mf'` (default): Sigma^E at the mean-field energies of the active orbitals; `'qp'`: at their QP energies (`low.qp`, needs `qp=True`; refused with `sigma=None`) |
 | | `diagnostics` | a tuple of names, default all; see below |
-| | `numerics` | `None` (default): the settings of the run; a `Numerics` whose `downfolding` section (the Sigma^E settings `srg_s`, `pole_margin`, `continuation_margin`; the cut check of a rotated basis, `no_cut_warn`; the Delta settings `delta_pole_warn`, `delta_conv`, `delta_max_iter`, `delta_weight_floor`, `delta_degenerate`, `delta_linearization_warn`, `delta_occupation_floor`, `delta_lanczos_depth`, `delta_rank_tol`, `delta_remainder_warn`) and `layout` section (the memory of the dense Delta methods, `delta_dense_gb`) are used for this Hamiltonian instead, the rest equal to the run's. The record keeps them as `h.numerics`, and `h.solve` hands them to the Delta solvers ([Settings](#the-settings-of-delta)) |
+| | `numerics` | `None` (default): the settings of the run; a `Numerics` whose `downfolding` section (the Sigma^E settings `srg_s`, `pole_margin`, `continuation_margin`; the cut check of a rotated basis, `no_cut_warn`; where the bare integrals come from, `bare_integrals`; the Delta settings `delta_pole_warn`, `delta_conv`, `delta_max_iter`, `delta_weight_floor`, `delta_degenerate`, `delta_linearization_warn`, `delta_occupation_floor`, `delta_lanczos_depth`, `delta_rank_tol`, `delta_remainder_warn`) and `layout` section (the memory of the dense Delta methods, `delta_dense_gb`) are used for this Hamiltonian instead, the rest equal to the run's. The record keeps them as `h.numerics`, and `h.solve` hands them to the Delta solvers ([Settings](#the-settings-of-delta)) |
 
 What the two calls return is in [What you get back](#what-you-get-back).
 
 A restricted reference is one spin channel throughout: the general layer
-builds the exact J and K of the environment once and transforms the active
-integrals once, and the result goes to the restricted (spin-free) solver.
+builds the J and K of the environment once and transforms the active
+integrals once (on the mean field's density fit by default, see
+`bare_integrals` under [What is built](#what-is-built)), and the result goes to the restricted (spin-free) solver.
 An unrestricted reference is two channels, alpha and beta, through the same
 code; a restricted calculation computes nothing twice and gives the numbers
 it gave before the second channel existed.
@@ -253,7 +254,8 @@ uses.
 The diagnostics (`h.diagnostics`, keyed by name: `'static_defect'`,
 `'ec_active_casida'`, `'sigma_poles'`, `'sigma_continuation'`,
 `'qp_energies'`, `'coh'`, `'coh_static'`, `'coh_parts'`, `'coh_poles'`,
-`'coh_continuation'`, `'fock_coupling'`, each where it applies) and the named flags
+`'coh_continuation'`, `'fock_coupling'`, each where it applies, and
+`'bare_integrals'`, always) and the named flags
 (`h.numerical_flags`) are described in
 [Checks that are always on](#checks-that-are-always-on).
 
@@ -290,8 +292,40 @@ are not returned.
 H_eff = E_0 + sum h_eff,tu a†_t a_u + 1/2 sum (v + v~)_tu,vw a†_t a†_v a_w a_u,
 with the active-space orbitals t, u, v, w:
 
-- **v** is the bare Coulomb interaction on the active orbitals, always the
-  exact 4-centre integral, never a density-fitted one.
+- **v** is the bare Coulomb interaction on the active orbitals. Where it
+  comes from is `numerics.downfolding.bare_integrals`, which also decides
+  the J and K of the frozen core (f and the environment terms of E_0) and
+  those of the bare Fock operator of the coupling (`fock_coupling`, below):
+  `'df'`, the default (`DOWNFOLDING_BARE_INTEGRALS`), takes all three from
+  the mean field's own density fit, `mf.with_df` (`with_df.ao2mo` of the
+  active orbitals, `df_jk.get_jk` of the densities); `'exact'` takes the
+  exact 4-centre integrals, as every build did before the setting existed
+  (bit for bit, `tests/test_downfolding_bare_integrals.py`). A mean field
+  without a density fit has nothing to take them from and keeps the exact
+  ones under `'df'` too. `h.diagnostics['bare_integrals']` = `{'requested':
+  the setting, 'used': 'df' | 'exact', 'auxbasis': the fit's auxiliary
+  basis, None when exact}` records what the build used. Why `'df'`: the
+  exact integrals are nearly all of a build's cost at a size where it
+  matters. On benzene/aug-cc-pVTZ (414 basis functions, P_6e6o) they were
+  97% of `build_effective_hamiltonian` (the active `ao2mo` 54%, the
+  coupling's J/K 26%, the core's J/K 16%; the downfolding itself 3%), and
+  the mean field's fit (aug-cc-pvtz-jkfit) cut the build tenfold while it
+  moved the excitation energies by at most 0.5 meV (bare and Sigma_c
+  couplings, CAN/CAN and CAN/PROJ orbitals). On water/cc-pVDZ with
+  cc-pvdz-jkfit, a fit made for J and K, the tests measure at most 1.6e-3
+  Eh on an element of v (an element of 0.76 Eh), 3e-4 Eh on J and K,
+  4.4e-6 Eh on E_0 and 1.3 meV on an FCI excitation energy (OH/cc-pVDZ:
+  9e-5 Eh on v). With `'df'` v stands on the same fit as the v~ of the
+  RPA run (whose `df=True` screening is that fit's), and the bare Fock
+  operator of a density-fitted HF on the fit is its SCF's own operator. It
+  does not make v_eff closer to an all-exact build (exact v, and v~ from
+  `df=False`): on water/cc-pVDZ crpa (canonical (2, 2)) the largest element
+  of v_eff is 1.6e-3 Eh from it with `'df'` and 5e-5 Eh with `'exact'`, the
+  FCI excitation energies 0.85 and 0.56 meV; set `'exact'` where that
+  fraction of a meV matters, and fit with a larger auxiliary basis where
+  the build's cost matters too. A `with_df` that holds no three-index
+  tensor (an ISDF-JK mean field, `isdf_jk`) refuses the `ao2mo` the fit
+  needs (its `loop` raises), and a build on it needs `'exact'`.
 - **v~** is the screening correction (zero for `hf` and `bare`). For `crpa` it
   is the static (omega = 0) screening of the *residual* polarizability, the
   one with the active particle-hole pairs removed, so that v + v~ is the
@@ -486,7 +520,7 @@ the basis leaves as the identity (the occupied one with
   [References that are not HF](#references-that-are-not-hf)), is
   `h.hybridization`, a `Coupling`:
 
-      F     = C^T (h0 + J[D] - K[D]/2) C      the bare Fock operator, exact J, K
+      F     = C^T (h0 + J[D] - K[D]/2) C      the bare Fock operator, J and K as for v (bare_integrals)
       lam_E, U_E = eigh F(E_v, E_v);  lam_I, U_I = eigh F(I, I)
       b_particle = F_s(A_v, E_v) U_E          an electron leaves the active space
       b_hole     = F_s(A_o, I) U_I            an electron enters it
@@ -962,8 +996,10 @@ diagonalization of a matrix the size of the full Casida problem,
 (n_occ n_virt)^2 elements and (n_occ n_virt)^3 operations, as large as the
 run's own eigenproblem; imagfrequency and space-time take a sum over their
 frequency grid instead. Every build with a coupling builds the bare Fock
-operator from the exact four-centre J and K of the molecule (`fock_coupling`,
-pyscf's `get_jk`), N_AO^4 integrals, also for a density-fitted mean field.
+operator from the J and K of the whole density (`fock_coupling`): with
+`bare_integrals='exact'` (or a mean field without a fit) the four-centre
+ones of the molecule (pyscf's `get_jk`), N_AO^4 integrals; by default those
+of the mean field's density fit (`df_jk.get_jk`), N_aux N_AO^2 per pass.
 `natural_orbitals=True` on casida takes the density from the run's own
 eigenvectors; on imagfrequency and space-time it computes the full GW
 self-energy matrix again on its own frequency grid, which builds the
@@ -1041,8 +1077,10 @@ h = build_effective_hamiltonian(low, active,
 
 All are fields of `numerics.downfolding` (default constants in
 `src/Base/numerics/constants.py`), set on the build as above, e.g.
-`Numerics(downfolding={'delta_linearization_warn': 5e-4})`; a build with
-`method='hf'` takes no numerics and uses the defaults.
+`Numerics(downfolding={'delta_linearization_warn': 5e-4})`. A build with
+`method='hf'`, which keeps no numerics of its own, takes one that differs
+from the defaults in the `downfolding` and `layout` sections only (any
+other difference is refused, `NumericsMismatch`).
 
 | setting | default | what it does |
 |---|---|---|
@@ -1137,8 +1175,9 @@ molecules with `sigma='srg'` (runs of 2026-11-27, outside the tests):
 blocks of the bare Fock operator F between active and environment orbitals,
 the rotation and X together, so that the coupling, the levels lam and the
 active one-body part come from one operator, as in the prototype. It is the
-same as the default on HF (to the fit error of a density-fitted mean field,
-and the SCF residual of a converged one) and couples canonical orbitals of a
+same as the default on HF (to the SCF residual of a converged one; a
+density-fitted HF built with `bare_integrals='exact'` adds its fit error,
+which the default `'df'`, F on the SCF's own fit, does not) and couples canonical orbitals of a
 reference that is not HF through X; a canonical space folds it only when it
 is given the identity rotation as its basis (a space without a basis builds
 no coupling). `h.diagnostics['fock_coupling']['coupling']` names the choice
@@ -1169,8 +1208,10 @@ old rows' evaluation energies would move with any cross-kind row, however
 small). On RHF those rows are the SCF residual (~1e-8 Eh on the tests'
 water): exact Loewdin moves within its convergence, D_SA by 2.4e-9 Eh,
 and the remainder within its Lanczos truncation (3.7e-8 Eh). With a
-density-fitted mean field, as in DownfoldQuest, they are the fit error
-(~1e-5): on RHF formaldehyde/aug-cc-pVTZ CAN/NO exact Loewdin moved by up
+density-fitted mean field and exact bare integrals
+(`bare_integrals='exact'`, before the setting existed always) they are the
+fit error (~1e-5; with the default `'df'` F is the SCF's own operator and
+they are its residual again): on RHF formaldehyde/aug-cc-pVTZ CAN/NO exact Loewdin moved by up
 to 6.3e-5 eV and the remainder by 2e-4 to 7e-4 eV on its (flagged) states
 (review of 2026-12-07); `delta_blocks='same_kind'` reproduces the old rows.
 
@@ -1913,7 +1954,8 @@ and on the call (`method='rpa'`):
   `'coh_continuation'`.
 - `'fock_coupling'` is not one of the names `diagnostics=` takes: it is
   recorded whenever the Fock coupling is built (a rotated basis with Delta
-  on), whatever `diagnostics` is.
+  on), whatever `diagnostics` is. Nor is `'bare_integrals'`, which every
+  build records, also with `diagnostics=()`.
 
 The entries:
 
@@ -1928,6 +1970,11 @@ The entries:
 - `'fock_coupling'` (a rotated basis with Delta on): `{'folded': the norm
   of each coupling block, 'left_out': the norms of what Delta does not
   fold}` ([References that are not HF](#references-that-are-not-hf)).
+- `'bare_integrals'` (every build): `{'requested': 'df' | 'exact', the
+  setting; 'used': 'df' | 'exact', what v, the core and the coupling stand
+  on ('exact' for a mean field without a density fit); 'auxbasis': the
+  fit's auxiliary basis as `mf.with_df` names it, None when exact}`
+  ([What is built](#what-is-built)).
 - `'sigma_poles'` (with `sigma` only): a dict with `'window'`, the pole-free
   window (lo, hi); `'pole_distance'`, per active orbital the distance of
   its energy to the nearer edge (negative outside); `'z'`, per active
