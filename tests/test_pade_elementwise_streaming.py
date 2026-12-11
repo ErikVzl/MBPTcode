@@ -72,6 +72,25 @@ def test_scalar_eval_is_one_row_and_floored_elements_are_zero():
     assert np.all(full[:, -1, :-1] == 0) and np.all(full[:, :-1, -1] == 0)
 
 
+def test_rectangular_block_is_the_square_fits_block():
+    """A rectangular block (rows != columns, the dressed coupling's active x
+    environment block) is fitted element by element as the square samples
+    are: the same nodes and coefficients; symmetric=True is refused."""
+    z, F = fit_points()
+    rows, cols = slice(0, 2), slice(2, D)
+    Zs, As = pade_fit_elementwise(z, F, max_order=MAX_ORDER)
+    Zr, Ar = pade_fit_elementwise(z, F[:, rows, cols], max_order=MAX_ORDER)
+    assert Zr.shape == (MAX_ORDER, 2, D - 2)
+    np.testing.assert_array_equal(Zr, Zs[:, rows, cols])
+    np.testing.assert_array_equal(Ar, As[:, rows, cols])
+    try:
+        pade_fit_elementwise(z, F[:, rows, cols], symmetric=True)
+    except ValueError as err:
+        assert 'square' in str(err)
+    else:
+        raise AssertionError('symmetric=True on a rectangular block')
+
+
 def test_streamed_trace_matches_full_sigma():
     z, F_samples = fit_points()
     Z, A = pade_fit_elementwise(z, F_samples, symmetric=True, max_order=MAX_ORDER)

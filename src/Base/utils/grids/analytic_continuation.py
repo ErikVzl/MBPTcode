@@ -124,8 +124,9 @@ def pade_fit_elementwise(z, F, greedy=True, symmetric=False, rel_tol=1e-10, max_
     """Thiele-Pade fit of every element of a matrix-valued function independently.
 
     z         : (n,) sample points
-    F         : (n,d,d) samples
-    symmetric : F[k] = F[k].T for every k, so only the upper triangle is fitted.
+    F         : (n,d,d) samples, or (n,r,c) for a rectangular block
+    symmetric : F[k] = F[k].T for every k, so only the upper triangle is fitted
+                (square F only).
     rel_tol   : elements whose samples all stay below rel_tol*max|F| get all-zero
                 coefficients, so they evaluate to exactly zero. Thiele divides by
                 the samples, so a symmetry-forbidden element would otherwise be a
@@ -133,21 +134,24 @@ def pade_fit_elementwise(z, F, greedy=True, symmetric=False, rel_tol=1e-10, max_
     max_order : cap on the number of Pade nodes, applied after the ordering (None
                 keeps all of them). Same meaning as in PadeFit.
 
-    Returns (Z, A), both (n_nodes,d,d): each element's nodes, in its own greedy
+    Returns (Z, A), both (n_nodes,d,d) ((n_nodes,r,c) for a rectangular F):
+    each element's nodes, in its own greedy
     ordering (as a PadeFit per element would, but through the single-pass
     _greedy_thiele), and their Thiele coefficients. pade_eval_elementwise
     evaluates them, so the fit is done once however many points follow.
     """
     z = np.asarray(z, dtype=complex)
     F = np.asarray(F, dtype=complex)
-    d = F.shape[-1]
+    rows, cols = F.shape[1:]
+    if symmetric and rows != cols:
+        raise ValueError(f'symmetric=True needs square samples; got {rows} x {cols}.')
     floor = rel_tol * np.abs(F).max()
     n_nodes = len(z) if max_order is None else min(max_order, len(z))
-    Z = np.zeros((n_nodes, d, d), dtype=complex)
-    A = np.zeros((n_nodes, d, d), dtype=complex)
+    Z = np.zeros((n_nodes, rows, cols), dtype=complex)
+    A = np.zeros((n_nodes, rows, cols), dtype=complex)
 
-    for p in range(d):
-        for q in range(p if symmetric else 0, d):
+    for p in range(rows):
+        for q in range(p if symmetric else 0, cols):
             f = F[:, p, q]
             if np.abs(f).max() <= floor:
                 continue
