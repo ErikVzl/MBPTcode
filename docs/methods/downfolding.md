@@ -1195,12 +1195,144 @@ RHF the two give the same energies.
 
 Future work: the bare coupling X is now folded completely (its
 occupied-virtual blocks and the singles energy above); its correlation
-partner S is not (through quasiparticle energies: the same rotation applied
-to QP instead of mean-field energies, which the low-level run can already
-produce, `qp=True`; the E_0 term has to be rederived for it). The offset of
+partner S is folded by the dressed coupling
+([below](#the-dressed-coupling-delta_couplingdressed)). The offset of
 the static downfolding on a hybrid reference (N2 above) is still to be
 decomposed term by term. An mRPA for the coupled model is also still to be
 built.
+
+### The dressed coupling (`delta_coupling='dressed'`)
+
+The bare coupling overshoots: on the DownfoldQuest benchmark the shift
+Delta gives the excitation energies is too large, because the bare Fock
+operator F between active and environment orbitals lacks the correlation
+that a quasiparticle there feels. `delta_coupling='dressed'` folds the
+quasiparticle operator F + S instead, S a static form of the G0W0
+correlation self-energy Sigma_c of the reference:
+
+    S_te       = Re Sigma_c,te(eps_t)                 a row at its active orbital's energy
+    lam_E, U_E = eigh[F(E_v, E_v) + diag S_ee],   S_ee = Re Sigma_c,ee(eps_e)
+    lam_I, U_I = eigh[F(I, I)     + diag S_ii],   S_ii = Re Sigma_c,ii(eps_i)
+    b_particle = [F + S](A, E_v) U_E
+    b_hole     = [F + S](A, I) U_I
+
+Sigma_c = iG_0(W - v) is that of Sigma^E ([below](#the-environment-self-energy-sigmae-sigma)),
+the full RPA's W of the run sampled on mu + i w at the Pade nodes and
+continued element by element, with one difference: the internal orbital r
+runs over **every** orbital (full G_0), not over the environment. On a
+rotated basis the external orbitals are the rotated ones, through the
+rotated three-index factors B_Q,tr = sum_p T_pt B_Q,pr, and the internal
+sum runs over the canonical orbitals at their own energies; for full G_0
+that is exactly T^T Sigma_c(w) T of the canonical matrix (the internal sum
+is a trace over all orbitals, basis free). eps_t is the active orbital's
+semicanonical energy (diag T^T eps T, as Sigma^E takes it). Only the
+elements Delta needs are computed: the rectangular blocks S(A, E_v) and
+S(A, I) and the diagonal of the environment, not the nmo x nmo matrix;
+the off-diagonal S_ee' of the levels are left out. The rows of the blocks
+`delta_blocks` does not fold stay zero, as for `'bare'`. The active block
+F(A, A) and the active diagonal `eps_active` stay bare (the AA block's
+correlation is the CI's and Sigma^E's, below).
+
+**Why this counts nothing twice.** Project the one-particle Green's
+function of the whole molecule at the G0W0 level, G^-1 = w - H(w) with
+H(w) = F + Sigma_c(w) (F = F_KS + Sigma_x - v_xc on a KS reference), onto
+the active orbitals (Dyson / Loewdin partitioning, exact):
+
+    G_AA(w)^-1 = w - H_AA(w) - H_AE(w) [w - H_EE(w)]^-1 H_EA(w).
+
+The downfolded model has to produce each piece once. H_AA: F(A, A) is
+h_eff's core Fock operator, and Sigma_c,AA splits by its internal line, r
+in E (Sigma^E, `sigma=`, G^E with the full W) and r in A (the CI, whose
+v_eff = v + v~ carries the screening of every bubble but the active ones,
+which the CI makes itself). H_AE and H_EE: no diagram of the model has an
+external environment leg. v_eff holds the AAAA integrals only, h_eff and
+Sigma^E are AA blocks, and Delta is the one-body hop into the environment
+levels. Every diagram of Sigma_c,te (and of Sigma_c,ee') has an interaction
+vertex with the leg e, which the CI's interaction never has, whichever
+orbital the internal line r is (in A or in E) and whichever bubbles W holds
+(the active ones included). So none of Sigma_c,AE or Sigma_c,EE is made
+by the model, and they enter in full through S: full G_0 and full W, as
+in SEET or GW+DMFT, where the impurity's local block is replaced by the
+high-level method and everything off it is kept from the low-level one.
+The three places where a double counting could hide:
+
+- (a) Sigma^E is the AA block with r over E. S has no AA element (its rows
+  are active, its columns environment orbitals), so the two are disjoint
+  sets of diagrams. The r in A part of S_te is not the CI's either: a CI
+  diagram with an internal active line has four active vertex legs.
+- (b) `e_c_hybridization` = E_c^{A,Delta} - E_c^A is the RPA ring sum (on
+  v_eff) of the active pairs made of the reference's own propagators G_0,
+  whose active block holds the hybridization of the rotation F_s(A, E)
+  (through the overlaps O, U), minus the decoupled one: what `e_c_full` =
+  Phi_RPA[G_0] already holds of the model's hybridization. Phi_RPA[G_0] is
+  a functional of G_0 alone: its ring diagrams carry no self-energy
+  insertion on a line (the change of Phi under a dressing of G, Tr Sigma_c
+  dG to first order, would be there only if G_0 were dressed), and no X
+  either. What S adds to the model, the S F_s, S X and S S terms of b b^T
+  and the shifted levels, are such insertions, a Sigma_c on the line that
+  leaves the active space, so `e_c_full` holds none of them and E_0 keeps
+  the rotation's term unchanged, as `'bare'` keeps it for X.
+- (c) The cRPA screening, v~ = W^r - v, is an AAAA quantity of v_eff: the
+  split P = P^r + P^A concerns the vertices with four active legs only. The
+  W of S has every bubble, the active ones included, because the CI cannot
+  screen a vertex with an environment leg either.
+
+What the model leaves out, rather than counts twice (all as before the
+dressing): the internal lines of Sigma_c,AA that cross between A and E
+(Sigma^E has the decoupled environment propagator, the CI the hybridized
+active one), the dynamics of S (the static row form and the diagonal
+levels; on the benchmark's prototype the averaged form 1/2[Sigma_te(eps_t)
++ Sigma_te(eps_e)] and F's levels gave the same energies within its noise),
+the off-diagonal S_ee', and self-consistency (S is one-shot, at G_0 and the
+RPA W of the reference).
+
+**e_singles stays bare.** `energies.e_singles` is computed from the bare F
+in the environment's occupied-virtual block and its bare levels, as with
+`'bare'`, not from F + S and the dressed levels. This is a deliberate,
+open choice: the dressed form would be the leading term of the GW-dressed
+renormalized singles, and which one goes with `e_c_full` is not derived.
+Excitation energies do not see it (a constant); total energies and E_0 do.
+
+**Routes and refusals.** `mode='imagfrequency'` and `'space-time'` (the
+samples on the route's own factors: the mean field's density fit, or the
+ISDF factors B_Q,tr = sum_P D_PQ X_Pt X_Pr with the rotated collocation for
+the external and the canonical one for the internal orbital).
+`mode='casida'` is refused (`NotImplementedError`, naming imagfrequency): its
+self-energy is the pole sum over the residues of W, and the full-G residues
+between the active and every environment orbital are not built.
+`method='hf'` is refused (`NotImplementedError`: it has no W). An
+unrestricted reference with a basis and Delta on stays refused. Like
+`'bare'`, a canonical space folds the dressed coupling only with the
+identity basis.
+
+**What it records.** `h.diagnostics['fock_coupling']` holds
+`'coupling': 'dressed'` and `'dressing'`: per folded block the Frobenius
+norms of F, S and F + S on its rows (`'norms'`, before the rotation into
+the levels), the level shifts S_ee and S_ii (`'level_shifts'`: median,
+min, max per side), the lowest dressed and bare virtual level and the
+highest dressed and bare occupied one (`'levels'`), and the settings of
+Sigma_c (`'self_energy'`: `'internal'` 'all', `'form'` 'row', `'levels'`
+'diagonal', the `'route'`, the mid-gap `'mu'` of the samples, the number
+of Pade nodes and of W-grid points, the fit's `'tikhonov'`).
+`h.hybridization.dressing` is the same record. No new setting: the samples
+take the run's `quadrature.npade`, `imagfreq.nfreq` and `layout.tile_gb`
+(the environment's columns are computed in blocks of that size).
+
+**Cost.** The rectangular blocks cost what the samples of Sigma^E cost,
+naux^2 n_act nmo per point of the W grid (the internal sum over every
+orbital instead of the environment). The diagonal of the environment,
+naux^2 n_env nmo / 2 per point (a triangular product with the Cholesky
+factor of 1 - W), is the G0W0 diagonal of every environment orbital and
+dominates; it is the order of the nmo x nmo matrix's (W - 1) B, without
+that matrix's pairs, naux nmo^3 per point, its outputs and their rotation.
+Measured on benzene/aug-cc-pVDZ (192 orbitals, 708 fitting functions, PBE0,
+imagfrequency, the canonical pi CAS(6,6) on the identity basis,
+`screening='crpa'`, `sigma='averaged'`, two threads, 2026-12-12): the build
+with `'bare'` 10.3 s, with `'dressed'` 15.7 s, of which the diagonal 4.5 s
+and the blocks 0.75 s (the samples of Sigma^E 0.27 s); the prototype that
+took the whole matrix (DownfoldQuest's dq_sigc.py) 75 s, its matrix alone
+57 s. The two agree to 1e-14 in b b^T and 5e-10 Ha in the levels (2e-11
+below 1 Ha; the rest is the continuation far above the gap).
 
 ### Unrestricted references and rotated orbitals
 
@@ -1229,6 +1361,9 @@ is in place for them.
   fit its active space (`ValueError`).
 - A cut between orbitals of a rotated block whose occupations differ by
   less than 1e-4 (`ValueError`).
+- `delta_coupling='dressed'` on `mode='casida'` and with `method='hf'`
+  (`NotImplementedError`, naming imagfrequency, before the downfold;
+  [the dressed coupling](#the-dressed-coupling-delta_couplingdressed)).
 - `df=False` with a basis (the rotation needs three-index factors) and
   `sigma_energies='qp'` with a basis (`NotImplementedError`);
   `run_low_level(..., df=False, natural_orbitals=True)`, refused by the run
@@ -1927,7 +2062,10 @@ The entries:
   commit c3beee9).
 - `'fock_coupling'` (a rotated basis with Delta on): `{'folded': the norm
   of each coupling block, 'left_out': the norms of what Delta does not
-  fold}` ([References that are not HF](#references-that-are-not-hf)).
+  fold}` ([References that are not HF](#references-that-are-not-hf)), with
+  `delta_coupling='dressed'` also `'dressing'`, the norms of F and S, the
+  level shifts and the settings of S
+  ([the dressed coupling](#the-dressed-coupling-delta_couplingdressed)).
 - `'sigma_poles'` (with `sigma` only): a dict with `'window'`, the pole-free
   window (lo, hi); `'pole_distance'`, per active orbital the distance of
   its energy to the nearer edge (negative outside); `'z'`, per active

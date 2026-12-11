@@ -17,12 +17,17 @@ from pyscf.scf.hf import get_jk
 from src.EffectiveHamiltonian.Downfolding import (build_effective_hamiltonian,
                                                   run_low_level)
 from src.EffectiveHamiltonian.Downfolding.hybridization import (
-    COUPLING_BLOCKS, COUPLINGS, SAME_KIND_BLOCKS, fock_coupling)
+    COUPLING_BLOCKS, COUPLINGS, DRESSED, SAME_KIND_BLOCKS, fock_coupling)
 from src.EffectiveHamiltonian.active_space import ActiveSpace
 from src.EffectiveHamiltonian.orbital_basis import (OrbitalBasis,
                                                     orbitals_source,
                                                     semicanonical_rotation)
 from tests.no_downfolding import no_space, water
+
+#: the two Fock couplings without a self-energy, those tested here (the
+#: dressed one, which needs the samples of Sigma_c, is
+#: tests/test_downfolding_no_dressed_coupling.py)
+FOCK = tuple(c for c in COUPLINGS if c != DRESSED)
 
 
 @pytest.fixture(scope='module')
@@ -43,7 +48,7 @@ def _both(mf, space, blocks=COUPLING_BLOCKS):
     T, _ = semicanonical_rotation(space.basis, space, mf.mo_energy)
     mo = mf.mo_coeff @ T
     out = {c: fock_coupling(mf, mo, T, mf.mo_energy, space, blocks=blocks,
-                            coupling=c) for c in COUPLINGS}
+                            coupling=c) for c in FOCK}
     j, k = get_jk(mf.mol, mf.make_rdm1())
     return out, mo.T @ (mf.get_hcore() + j - 0.5 * k) @ mo
 
@@ -128,8 +133,8 @@ def test_build_option(lows):
     low = lows['pbe']
     space = no_space(low, 2, 2)
     h = {c: build_effective_hamiltonian(low, space, screening='bare',
-                                        delta_coupling=c) for c in COUPLINGS}
-    for c in COUPLINGS:
+                                        delta_coupling=c) for c in FOCK}
+    for c in FOCK:
         assert h[c].hybridization.coupling == c
         assert h[c].diagnostics['fock_coupling']['coupling'] == c
     # the static Hamiltonian and E_0 do not depend on the coupling, but for

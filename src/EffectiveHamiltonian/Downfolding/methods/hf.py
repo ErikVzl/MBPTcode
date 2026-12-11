@@ -15,6 +15,7 @@ import numpy as np
 
 from src.Base.numerics.numerics import numerics_or_default
 
+from ..hybridization import DRESSED
 from ..spin import channels_of
 from ..low_level import DownfoldingTerms
 
@@ -72,3 +73,14 @@ def downfold(low, active_space, hybridization=False, **opts):
         vtilde=tuple(np.zeros((n_act,) * 4) for _ in range(blocks)),
         sigma_bar=None, e_c_full=0.0, e_c_active=0.0, dc='full',
         e_c_hybridization=0.0)
+
+
+def coupling_self_energy(low, active_space):
+    """The self-energy of the dressed coupling (delta_coupling=DRESSED,
+    `CouplingSelfEnergy`): HF has no W and no correlation self-energy, so it
+    is refused (NotImplementedError, naming the method and route that have
+    one)."""
+    raise NotImplementedError(
+        f"method={METHOD!r} has no correlation self-energy for the dressed "
+        f"coupling (delta_coupling={DRESSED!r}): use method='rpa' with "
+        f"mode='imagfrequency' (or 'space-time').")

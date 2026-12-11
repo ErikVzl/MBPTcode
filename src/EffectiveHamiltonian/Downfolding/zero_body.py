@@ -83,10 +83,12 @@ class Energies:
         |F~_ie|^2 / (lam_e - lam_i) (`Coupling.e_singles`): the second-order
         energy of the bare Fock operator's environment occupied-virtual
         block, which Delta does not fold (spec 2026-12-07-fock-coupling).
-        With the bare coupling folded only (Delta on, delta_coupling='bare');
-        0.0 otherwise. In `e0`, not in `e0_without_delta`: it completes the
-        coupled model's split of the bare F (active-active in the CI,
-        active-environment in Delta, environment-environment here).
+        With the bare coupling folded only (Delta on, delta_coupling='bare'
+        or the dressed coupling DRESSED of hybridization.py, whose e_singles
+        is that of the bare F and its bare levels too); 0.0 otherwise. In
+        `e0`, not in `e0_without_delta`: it completes the coupled model's
+        split of the bare F (active-active in the CI, active-environment in
+        Delta, environment-environment here).
 
     Sums (properties): `eh`, `ex`, `ec` are the Hartree, exchange and
     correlation energies of E_0 with their corrections,

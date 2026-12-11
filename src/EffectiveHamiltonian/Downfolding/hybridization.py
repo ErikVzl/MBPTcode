@@ -43,8 +43,26 @@ point, and its second-order energy, the environment's singles energy
     e_singles = -g sum_{i in I, e in E_v} |F~_ie|^2 / (lam_e - lam_i),
     F~ = U_I^T F(I, E_v) U_E,
 
-goes into E_0 (`Coupling.e_singles`, with 'bare' only). The correlation part
-<t|Sigma_c|e> is left out everywhere.
+goes into E_0 (`Coupling.e_singles`, with 'bare' and DRESSED). With
+'rotation' and 'bare' the correlation part <t|Sigma_c|e> is left out
+everywhere.
+
+coupling=DRESSED, the dressed coupling, folds the quasiparticle operator
+F + S instead, S a static form of the G0W0 correlation self-energy Sigma_c
+of the reference with the internal orbital over every orbital, which the
+low-level method supplies (`CouplingSelfEnergy`, `coupling_self_energy` of
+methods/rpa.py):
+
+    S_te = Re Sigma_c,te(eps_t)            the row form, at the active energy
+    lam_E, U_E = eigh[F(E_v, E_v) + diag S_ee];  lam_I, U_I likewise on I
+    B_p  = [F + S](A, E_v) U_E;  B_h = [F + S](A, I) U_I
+
+with S_ee = Re Sigma_c,ee(eps_e) the diagonal of the environment, eps the
+semicanonical energies of the rotated basis. e_singles stays that of the
+bare F and its bare levels (a deliberate, open choice; excitation energies
+do not see it). Why F + S between active and environment orbitals counts
+nothing twice (Sigma_bar, the CI, e_c_hybridization, the cRPA screening):
+docs/methods/downfolding.md, the dressed coupling.
 
 Delta itself is energy dependent, Delta_tu(w) = sum_e b_te b_ue / (w - lam_e)
 (particle side) + sum_i b_ti b_ui / (w - lam_i) (hole side), and is solved by
@@ -71,7 +89,7 @@ particle one plus the constant c = -g tr(D_hole), g the spin weight
 (`spin_weight`): the static hole operator sum D_h a_t a+_u is a constant
 minus a one-body term. Without a hole side c = 0.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import numpy as np
@@ -104,11 +122,17 @@ DELTA_BLOCKS = {'all': COUPLING_BLOCKS, 'same_kind': SAME_KIND_BLOCKS}
 _BLOCK_ROWS = {'av_ev': ('particle', 'virtual'), 'ao_ev': ('particle', 'occupied'),
                'ao_i': ('hole', 'occupied'), 'i_av': ('hole', 'virtual')}
 
+#: the name of the dressed coupling, the bare Fock operator dressed with the
+#: static G0W0 correlation self-energy (full G), F + S: the one place it is
+#: spelt; code, tests and messages refer to it through this constant
+DRESSED = 'dressed'
+
 #: the operators the coupling may be taken from (`fock_coupling`): the
 #: reference's own operator in the rotated basis, F_s = T^T diag(eps) T (the
-#: rotation only, the default), or the bare Fock operator F (the rotation and
-#: X = Sigma_x - v_xc between active and environment orbitals)
-COUPLINGS = ('rotation', 'bare')
+#: rotation only, the default), the bare Fock operator F (the rotation and
+#: X = Sigma_x - v_xc between active and environment orbitals), or F + S,
+#: S the static correlation self-energy (DRESSED, `CouplingSelfEnergy`)
+COUPLINGS = ('rotation', 'bare', DRESSED)
 
 #: the blocks Delta folds: all four, every active-environment block of the
 #: operator the coupling is taken from. With 'rotation' these are the blocks
@@ -147,6 +171,30 @@ class StaticDeltaWarning(UserWarning):
 
 
 @dataclass(frozen=True)
+class CouplingSelfEnergy:
+    """The static correlation self-energy S that the dressed coupling
+    (DRESSED) adds to the bare Fock operator, one spin channel, in the
+    semicanonical orbitals of its active space; what a low-level method
+    hands `fock_coupling` (`coupling_self_energy` of methods/rpa.py).
+
+    particle: (n_act, n_ev), S(A, E_v): rows `space.act` (occupied first),
+        columns `space.env_virt`; row t at its active orbital's energy,
+        S_te = Re Sigma_c,te(eps_t).
+    hole: (n_act, n_i), S(A, I): columns `space.env_occ`, likewise.
+    virtual_shift: (n_ev,), S_ee = Re Sigma_c,ee(eps_e), added to the
+        diagonal of F(E_v, E_v) before its levels are taken.
+    occupied_shift: (n_i,), S_ii = Re Sigma_c,ii(eps_i), likewise on F(I, I).
+    settings: {name: value}, how S was computed (the internal orbitals, the
+        static form, the route, the sampling), copied into the diagnostics.
+    """
+    particle: np.ndarray
+    hole: np.ndarray
+    virtual_shift: np.ndarray
+    occupied_shift: np.ndarray
+    settings: dict
+
+
+@dataclass(frozen=True)
 class Coupling:
     """The Fock coupling of one spin channel between its active and its
     environment orbitals, in the semicanonical basis of its active space.
@@ -154,25 +202,27 @@ class Coupling:
     b_particle: (n_act, n_ev), the coupling's F(A, E_v) U_E: the active
         virtual rows the block 'av_ev', the active occupied rows 'ao_ev'
         (zero with 'rotation', whose F_s has no cross-kind blocks). Rows
-        follow `space.act` (occupied first).
+        follow `space.act` (occupied first). With DRESSED [F + S](A, E_v) U_E.
     lam_virtual: (n_ev,), the levels of the environment virtual orbitals,
-        eigenvalues of the bare Fock operator F(E_v, E_v).
+        eigenvalues of the bare Fock operator F(E_v, E_v) (with DRESSED of
+        F(E_v, E_v) + diag S_ee, `CouplingSelfEnergy.virtual_shift`).
     b_hole: (n_act, n_i), F(A, I) U_I: the active occupied rows 'ao_i', the
-        active virtual rows 'i_av'.
-    lam_occupied: (n_i,), eigenvalues of F(I, I).
+        active virtual rows 'i_av'. With DRESSED [F + S](A, I) U_I.
+    lam_occupied: (n_i,), eigenvalues of F(I, I) (with DRESSED of F(I, I) +
+        diag S_ii).
     eps_active: (n_act,), diag F(A, A).
     norms: {name: Frobenius norm} of each block of COUPLING_BLOCKS, whether
-        folded or not.
+        folded or not (of the dressed b with DRESSED).
     left_out: {name: Frobenius norm} of X = F - F_s between active and
         environment orbitals ('av_ev', 'ao_i', 'ao_ev', 'i_av') and between
         the environment's occupied and virtual ones ('i_ev'): what Delta
-        does not fold (0.0 for every block folded with 'bare'). Zero for an
-        HF mean field with exact integrals (to its SCF residual); the size
-        of the fit error on a density-fitted HF one.
+        does not fold (0.0 for every block folded with 'bare' and
+        DRESSED). Zero for an HF mean field with exact integrals (to its SCF
+        residual); the size of the fit error on a density-fitted HF one.
     blocks: the blocks folded; the rows of a block not in `blocks` are zero.
     n_act_occ: the number of active occupied orbitals (the first rows).
     coupling: the operator b is taken from (COUPLINGS): 'rotation', F_s,
-        or 'bare', F.
+        'bare', F, or DRESSED, F + S.
     d_sa: None, or (D, c), the static form 'static_sa' of Delta
         (`state_averaged_delta`): D (n_act, n_act) is added to h and c to the
         constant. Set by `DownfoldedHamiltonian.prepare_delta`, which
@@ -181,8 +231,18 @@ class Coupling:
     e_singles: the environment's singles energy, -g sum_{i, e} |F~_ie|^2 /
         (lam_e - lam_i) with F~ = U_I^T F(I, E_v) U_E and g the channel's
         spin weight (2 restricted, 1 per spin): the second-order energy of
-        the block 'i_ev' that Delta does not fold. With 'bare' only (0.0
-        with 'rotation', which folds none of X); a constant of E_0.
+        the block 'i_ev' that Delta does not fold. With 'bare' and DRESSED
+        (0.0 with 'rotation', which folds none of X), from the bare F and its
+        bare levels with either (DRESSED does not dress it: a deliberate,
+        open choice); a constant of E_0.
+    dressing: None, or with DRESSED the record of the dressing: 'norms'
+        {folded block: {'F', 'S', 'F+S'}: the Frobenius norms of the bare
+        operator, of S and of their sum on that block's rows and columns,
+        before the rotation into the levels}, 'level_shifts' {'virtual',
+        'occupied': {'median', 'min', 'max'} of S_ee and S_ii}, 'levels'
+        {'virtual_min', 'virtual_min_bare', 'occupied_max',
+        'occupied_max_bare'} and 'self_energy' (`CouplingSelfEnergy.settings`).
+        The driver puts it into diagnostics['fock_coupling']['dressing'].
     """
     b_particle: np.ndarray
     lam_virtual: np.ndarray
@@ -196,6 +256,7 @@ class Coupling:
     d_sa: Optional[tuple] = None
     coupling: str = 'rotation'
     e_singles: float = 0.0
+    dressing: Optional[dict] = None
 
     def sides(self):
         """The coupling as plain data for the dynamic backends of the
@@ -225,7 +286,8 @@ class Coupling:
 
 
 def fock_coupling(mf, mo_rotated, T, eps, active_space,
-                  blocks=COUPLING_BLOCKS, spin=None, coupling='rotation'):
+                  blocks=COUPLING_BLOCKS, spin=None, coupling='rotation',
+                  self_energy=None):
     """The `Coupling` of one spin channel of the reference `mf`.
 
     mo_rotated = mo_coeff @ T are the orbitals of the active space, T its
@@ -254,7 +316,14 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
     those of F in the environment's occupied and virtual blocks (the
     semicanonical form, the leading term of the renormalized singles, not
     RPA+SE's KS eigenvalues); an environment whose lowest virtual level lies
-    at or below its highest occupied one is refused (ValueError)."""
+    at or below its highest occupied one is refused (ValueError).
+
+    coupling=DRESSED takes b from F + S, S the `CouplingSelfEnergy`
+    `self_energy` (required with DRESSED, refused otherwise, ValueError),
+    and the levels from F + diag S on each environment block
+    (`_dressed_coupling`); everything else, e_singles and its aufbau check
+    included, is that of 'bare'. Its record of the dressing is
+    `Coupling.dressing`."""
     unrestricted = isinstance(mf, scf.uhf.UHF)
     if unrestricted and spin not in (0, 1):
         raise ValueError(
@@ -265,6 +334,11 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
             f'spin={spin!r}: a restricted reference is one spin channel; '
             f'leave spin=None.')
     coupling = require_choice(coupling, COUPLINGS, 'coupling')
+    if (coupling == DRESSED) != (self_energy is not None):
+        raise ValueError(
+            f'coupling={coupling!r} with self_energy='
+            f'{type(self_energy).__name__}: the dressed coupling '
+            f'({DRESSED!r}) takes a CouplingSelfEnergy, the others none.')
     unknown = [b for b in blocks if b not in COUPLING_BLOCKS]
     if unknown:
         raise ValueError(f'unknown coupling blocks {unknown}; the blocks are '
@@ -303,14 +377,14 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
         if name not in blocks:
             s, r = _BLOCK_ROWS[name]
             side[s][rows[r]] = 0.0
-    folded_x = tuple(blocks) if coupling == 'bare' else ()
+    folded_x = tuple(blocks) if coupling != 'rotation' else ()
     left_out = {name: 0.0 if name in folded_x
                 else float(np.linalg.norm(sub(X, r, c)))
                 for name, (r, c) in (('av_ev', (av, ev)), ('ao_i', (ao, i)),
                                      ('ao_ev', (ao, ev)), ('i_av', (i, av)),
                                      ('i_ev', (i, ev)))}
     e_singles = 0.0
-    if coupling == 'bare' and len(i) and len(ev):
+    if coupling != 'rotation' and len(i) and len(ev):
         gap = float(lam_virtual.min() - lam_occupied.max())
         if gap <= 0.0:
             raise ValueError(
@@ -323,10 +397,89 @@ def fock_coupling(mf, mo_rotated, T, eps, active_space,
         g = 1 if unrestricted else 2
         e_singles = -g * float(np.sum(
             ft ** 2 / (lam_virtual[None, :] - lam_occupied[:, None])))
-    return Coupling(b_particle, lam_virtual, b_hole, lam_occupied,
-                    np.diag(sub(F, act, act)).copy(), norms, left_out,
-                    tuple(blocks), n_occ, coupling=coupling,
-                    e_singles=e_singles)
+    out = Coupling(b_particle, lam_virtual, b_hole, lam_occupied,
+                   np.diag(sub(F, act, act)).copy(), norms, left_out,
+                   tuple(blocks), n_occ, coupling=coupling,
+                   e_singles=e_singles)
+    if coupling == DRESSED:
+        out = _dressed_coupling(out, F, space, self_energy)
+    return out
+
+
+def _dressed_coupling(bare, F, space, self_energy):
+    """The DRESSED `Coupling` from the bare one (`fock_coupling` with the
+    bare operator F in the rotated orbitals, its blocks and e_singles) and
+    the static self-energy S (`CouplingSelfEnergy`): the levels and U of
+    F + diag S on each environment block, b = [F + S](A, env) U, row by row
+    as the bare b (so that S = 0 gives the bare coupling to the bit), the
+    norms of the new b, the rows of the blocks not folded zeroed, and the
+    record `Coupling.dressing`. e_singles, left_out and eps_active are the
+    bare coupling's."""
+    act, n_occ = space.act, space.n_act_occ
+    av, ao, ev, i = (space.virt_active, space.occ_active, space.env_virt,
+                     space.env_occ)
+    s_p, s_h = (np.asarray(self_energy.particle, dtype=float),
+                np.asarray(self_energy.hole, dtype=float))
+    shift_v = np.asarray(self_energy.virtual_shift, dtype=float)
+    shift_o = np.asarray(self_energy.occupied_shift, dtype=float)
+    if (s_p.shape != (len(act), len(ev)) or s_h.shape != (len(act), len(i))
+            or shift_v.shape != (len(ev),) or shift_o.shape != (len(i),)):
+        raise ValueError(
+            f'the self-energy of the dressed coupling does not fit the active '
+            f'space: particle {s_p.shape}, hole {s_h.shape}, shifts '
+            f'{shift_v.shape} and {shift_o.shape}, for {len(act)} active, '
+            f'{len(ev)} environment virtual and {len(i)} inactive occupied '
+            f'orbitals.')
+
+    def sub(M, rows, cols):
+        return M[np.ix_(rows, cols)]
+
+    lam_virtual, u_e = np.linalg.eigh(sub(F, ev, ev) + np.diag(shift_v))
+    lam_occupied, u_i = np.linalg.eigh(sub(F, i, i) + np.diag(shift_o))
+    b_particle = np.zeros((len(act), len(ev)))
+    b_particle[n_occ:] = (sub(F, av, ev) + s_p[n_occ:]) @ u_e
+    b_particle[:n_occ] = (sub(F, ao, ev) + s_p[:n_occ]) @ u_e
+    b_hole = np.zeros((len(act), len(i)))
+    b_hole[:n_occ] = (sub(F, ao, i) + s_h[:n_occ]) @ u_i
+    b_hole[n_occ:] = (sub(F, av, i) + s_h[n_occ:]) @ u_i
+    side = {'particle': b_particle, 'hole': b_hole}
+    rows = {'occupied': slice(None, n_occ), 'virtual': slice(n_occ, None)}
+    norms = {name: float(np.linalg.norm(side[s][rows[r]]))
+             for name, (s, r) in ((n, _BLOCK_ROWS[n]) for n in COUPLING_BLOCKS)}
+    for name in COUPLING_BLOCKS:
+        if name not in bare.blocks:
+            s, r = _BLOCK_ROWS[name]
+            side[s][rows[r]] = 0.0
+    env = {'particle': (ev, s_p), 'hole': (i, s_h)}
+    block_norms = {}
+    for name in bare.blocks:
+        s, r = _BLOCK_ROWS[name]
+        cols, s_block = env[s]
+        f_block = F[np.ix_(act, cols)][rows[r]]
+        s_block = s_block[rows[r]]
+        block_norms[name] = {'F': float(np.linalg.norm(f_block)),
+                             'S': float(np.linalg.norm(s_block)),
+                             'F+S': float(np.linalg.norm(f_block + s_block))}
+
+    def spread(x):
+        return ({'median': float(np.median(x)), 'min': float(x.min()),
+                 'max': float(x.max())} if len(x) else None)
+
+    dressing = {
+        'norms': block_norms,
+        'level_shifts': {'virtual': spread(shift_v),
+                         'occupied': spread(shift_o)},
+        'levels': {
+            'virtual_min': float(lam_virtual.min()) if len(ev) else None,
+            'virtual_min_bare': (float(bare.lam_virtual.min()) if len(ev)
+                                 else None),
+            'occupied_max': float(lam_occupied.max()) if len(i) else None,
+            'occupied_max_bare': (float(bare.lam_occupied.max()) if len(i)
+                                  else None)},
+        'self_energy': dict(self_energy.settings)}
+    return replace(bare, b_particle=b_particle, lam_virtual=lam_virtual,
+                   b_hole=b_hole, lam_occupied=lam_occupied, norms=norms,
+                   dressing=dressing)
 
 
 def removal_moment(h1, eri, dm1, dm2):
