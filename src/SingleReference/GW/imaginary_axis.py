@@ -13,6 +13,7 @@ Lorentzian fit of W_c instead of that quadrature.
 import time as _time
 
 import numpy as np
+from scipy.linalg.blas import dtrmm
 
 from pyscf import scf
 
@@ -165,6 +166,83 @@ def fitted_self_energy_matrix_imaginary_axis(df_coeff, eps_mu, freq_points, W_gr
             sigma_im += M[k][:, m].imag @ w
         del WC
     return (sigma_re + 1j * sigma_im).reshape(nq, nmo, nmo)
+
+
+def _fitted_weights(eps_mu, freq_points, query_freqs, poles, tikhonov):
+    """M (nfreq, nquery, n_internal) of `fitted_self_energy_matrix_imaginary_axis`:
+    M_km(w) = sum_l P_lk K(e_m, Omega_l, w)."""
+    P = lorentzian_fit_matrix(freq_points, poles, tikhonov)
+    return np.einsum('lk,qlm->kqm', P, one_pole_convolution(eps_mu, poles, query_freqs))
+
+
+def fitted_self_energy_block_imaginary_axis(left, right, eps_mu, freq_points, W_grid,
+                                            query_freqs, poles, tikhonov):
+    """A rectangular block of the correlation self-energy of
+    `fitted_self_energy_matrix_imaginary_axis`, Sigma_c,ab(i*query_freqs)
+    complex (nquery, n_left, n_right): a over the rows of left (naux, n_left,
+    n_int), b over those of right (naux, n_right, n_int), the internal
+    orbital m over the third index of both, at eps_mu (n_int,). The same
+    fit and weights as the square routine, with
+
+        w^m_ab(i w') = sum_PQ left_P,am (W - I)_PQ right_Q,bm,
+
+    (W - I) applied to `left` (pass the smaller set of rows there: it costs
+    nfreq naux^2 n_left n_int, the pairs nfreq naux n_left n_right n_int).
+    Its elements are those of the square routine on the rows of left and
+    right stacked, to rounding (W is symmetric). `right` is copied once,
+    m-major, for the batched GEMM of every grid point (it does not depend
+    on the frequency); the caller blocks its rows to bound the memory."""
+    left, right = np.asarray(left), np.asarray(right)
+    M = _fitted_weights(eps_mu, freq_points, query_freqs, poles, tikhonov)
+    nq, nl, nr = M.shape[1], left.shape[1], right.shape[1]
+    right_m = np.ascontiguousarray(right.transpose(2, 0, 1))     # [m, Q, b]
+    sigma_re = np.zeros((nq, nl * nr))
+    sigma_im = np.zeros((nq, nl * nr))
+    for k in range(len(freq_points)):
+        WC = _screened_coefficients(left, W_grid[k])
+        # w[m, a, b] = sum_Q WC[Q, a, m] right[Q, b, m], one GEMM per m
+        w = np.matmul(np.ascontiguousarray(WC.transpose(2, 1, 0)), right_m)
+        w = w.reshape(w.shape[0], -1)
+        sigma_re += M[k].real @ w
+        sigma_im += M[k].imag @ w
+        del WC, w
+    return (sigma_re + 1j * sigma_im).reshape(nq, nl, nr)
+
+
+def fitted_self_energy_diagonal_imaginary_axis(df_coeff, eps_mu, freq_points, W_grid,
+                                               query_freqs, poles, tikhonov):
+    """The diagonal of `fitted_self_energy_matrix_imaginary_axis`,
+    Sigma_c,pp(i*query_freqs) complex (nquery, nrow), p over the rows of
+    df_coeff (naux, nrow, n_int): the same fit and weights, with the weight
+    w^m_pp = sum_PQ B_P,pm (W - I)_PQ B_Q,pm of each row alone
+    (`_diagonal_weights`). Costs nfreq naux^2 nrow n_int / 2, half the
+    (W - I) B of the square routine, without its pairs (naux nrow^2 n_int)
+    and its nrow^2 outputs; the caller blocks the rows to bound the memory
+    (two arrays of the size of df_coeff)."""
+    df_coeff = np.asarray(df_coeff)
+    M = _fitted_weights(eps_mu, freq_points, query_freqs, poles, tikhonov)
+    sigma = np.zeros((M.shape[1], df_coeff.shape[1]), dtype=complex)
+    for k in range(len(freq_points)):
+        sigma += M[k] @ _diagonal_weights(df_coeff, W_grid[k])
+    return sigma
+
+
+def _diagonal_weights(df_coeff, W):
+    """w^m_pp = B_pm^T (W - I) B_pm (n_int, nrow), B[P, p, m] = df_coeff:
+    with L the Cholesky factor of I - W (positive definite for the RPA's W
+    on the imaginary axis, 0 < W < I), -|L^T B_pm|^2, one triangular
+    product (dtrmm), half the flops of (W - I) B; through (W - I) B where
+    I - W is not positive definite."""
+    naux, nrow, n_int = df_coeff.shape
+    flat = df_coeff.reshape(naux, -1)
+    try:
+        L = np.linalg.cholesky(np.eye(naux) - W)
+    except np.linalg.LinAlgError:
+        WC = _screened_coefficients(df_coeff, W)
+        return np.einsum('Ppm,Ppm->mp', df_coeff, WC, optimize=True)
+    # flat^T L = (L^T flat)^T, (nrow n_int, naux), on the Fortran view of flat
+    y = dtrmm(1.0, L, flat.T, side=1, lower=1)
+    return -np.einsum('cQ,cQ->c', y, y).reshape(nrow, n_int).T
 
 
 def screening_fit_grid(eps, nocc, numerics=None):

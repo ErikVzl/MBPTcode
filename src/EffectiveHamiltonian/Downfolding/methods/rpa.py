@@ -68,6 +68,8 @@ from src.SingleReference.GW.density_matrix import (
     casida_unrelaxed_blocks, imagfrequency_unrelaxed_blocks,
     space_time_unrelaxed_blocks)
 from src.SingleReference.GW.imaginary_axis import (
+    fitted_self_energy_block_imaginary_axis,
+    fitted_self_energy_diagonal_imaginary_axis,
     fitted_self_energy_matrix_imaginary_axis, screening_fit_grid,
     self_energy_diagonal_imaginary_axis)
 from src.SingleReference.GW.qp_solve import (
@@ -94,6 +96,7 @@ from src.Solvers.qp_equation import (QPNoRoot, QPWeightOutside,
                                      quasiparticle_weight,
                                      solve_qp_equation_pole_strength)
 
+from ..hybridization import DRESSED, CouplingSelfEnergy
 from ..low_level import DownfoldingTerms
 from ..spin import BLOCKS, SPINS, channels_of, spin_block, spin_weight
 
@@ -2363,6 +2366,193 @@ def continued_self_energy(z, samples, eps_act, sigma):
         return np.zeros((0, 0))
     fit = pade_fit_elementwise(z, samples, symmetric=True)
     return _evaluate_continued(fit, eps_act, sigma)
+
+
+# ------------------------------- the self-energy of the dressed coupling
+# delta_coupling=DRESSED (hybridization.py): the static G0W0 correlation
+# self-energy between the active and the environment orbitals and on the
+# environment's diagonal, the internal orbital over every orbital (full G),
+# on the samples and the continuation of Sigma^E. Why full G there and G^E
+# in Sigma^E: docs/methods/downfolding.md, the dressed coupling.
+
+def coupling_self_energy(low, active_space):
+    """The `CouplingSelfEnergy` of the dressed coupling (DRESSED) on
+    `active_space`, one restricted channel: the correlation self-energy
+    Sigma_c = iG_0(W - v) of the full RPA's W with the internal orbital r over
+    every orbital (full G_0, the canonical orbitals at their energies),
+    sampled on mu + i w at the Pade nodes of the run's numerics
+    (`coupling_self_energy_samples`, mu the run's canonical mid-gap),
+    continued element by element (`pade_fit_elementwise`) and reduced to
+    its static forms:
+
+        particle  S_te = Re Sigma_te(eps_t),  t active, e environment virtual
+        hole      S_ti = Re Sigma_ti(eps_t),  i inactive occupied
+        shifts    S_ee = Re Sigma_ee(eps_e),  S_ii = Re Sigma_ii(eps_i)
+
+    each row at its active orbital's energy and each environment orbital at
+    its own, eps the semicanonical energies of a rotated basis (those of
+    Sigma^E). Only these elements are computed, not the nmo x nmo matrix.
+
+    imagfrequency and space-time; casida is refused (NotImplementedError,
+    naming imagfrequency: its self-energy is the pole sum over the residues
+    of W, and the full-G residues between active and environment orbitals
+    are not built), and so is an unrestricted result (Delta for two spin
+    channels is not built). The continuation is not checked near its poles
+    as Sigma^E's is: an environment orbital far from the gap sits among the
+    poles of Sigma_c, as in any one-shot G0W0 of every orbital."""
+    if low.mode == 'casida':
+        raise NotImplementedError(
+            f"the dressed coupling (delta_coupling={DRESSED!r}) samples the "
+            f"correlation self-energy on the imaginary axis; this low-level "
+            f"result is mode='casida', whose full-G residues between the "
+            f"active and the environment orbitals are not built: use "
+            f"mode='imagfrequency' (or 'space-time').")
+    chans = _channels(low, active_space)
+    if len(chans) != 1:
+        raise NotImplementedError(
+            f'the dressed coupling (delta_coupling={DRESSED!r}) of an '
+            f'unrestricted reference: Delta for two spin channels is not '
+            f'built.')
+    chan = chans[0]
+    space = chan.active_space
+    act, env, n_i = space.act, space.env, len(space.env_occ)
+    nodes = pade_nodes(numerics_or_default(low.numerics).quadrature)
+    block, diagonal = coupling_self_energy_samples(low, active_space, act,
+                                                   env, nodes)
+    mu = _mid_gap(chan)
+    z = mu + 1j * nodes
+    e_act, e_env = chan.eps[act], chan.eps[env]
+    settings = {
+        'internal': 'all', 'form': 'row', 'levels': 'diagonal',
+        'route': low.mode, 'mu': float(mu), 'pade_nodes': len(nodes),
+        'w_grid': len(_screening_grid(low)[0]),
+        'tikhonov': GW_DENSITY_W_FIT_TIKHONOV}
+    return CouplingSelfEnergy(
+        particle=_continued_rows(z, block[:, :, n_i:], e_act),
+        hole=_continued_rows(z, block[:, :, :n_i], e_act),
+        virtual_shift=_continued_rows(z, diagonal[:, None, n_i:],
+                                      e_env[None, n_i:])[0],
+        occupied_shift=_continued_rows(z, diagonal[:, None, :n_i],
+                                       e_env[None, :n_i])[0],
+        settings=settings)
+
+
+def _continued_rows(z, samples, at):
+    """Re of a block sampled at z (nz, r, c), continued element by element
+    (`pade_fit_elementwise`, the greedy Thiele fit of Sigma^E) and each
+    element evaluated at its own point: `at` broadcastable to (r, c) (the
+    rows' energies (r,) as a column, or one point per element)."""
+    nz, r, c = samples.shape
+    if r == 0 or c == 0:
+        return np.zeros((r, c))
+    Z, A = pade_fit_elementwise(z, samples)
+    at = np.asarray(at, dtype=float)
+    zq = at[:, None] if at.ndim == 1 else at
+    out = A[-1] * np.ones((r, c), dtype=complex)
+    for k in range(len(A) - 2, -1, -1):
+        out = A[k] / (1.0 + (zq - Z[k]) * out)
+    return out.real
+
+
+def coupling_self_energy_samples(low, active_space, rows, cols, query_freqs,
+                                 internal=None):
+    """(block, diagonal): the correlation self-energy iG(W - v) of the full
+    RPA's W at mu + i w, w = query_freqs, mu the run's canonical mid-gap
+    (`_mid_gap`), between the orbitals `rows` and `cols` of the active
+    space's basis (index arrays; the semicanonical rotated orbitals on a
+    space with a basis), block (nquery, len(rows), len(cols)) complex, and
+    on the diagonal of `cols`, diagonal (nquery, len(cols)) complex. One
+    restricted channel; imagfrequency and space-time (NotImplementedError on
+    casida).
+
+    internal: None, the internal orbital r over every orbital (full G): the
+        canonical orbitals at their energies, so that on a rotated basis the
+        result is exactly T^T Sigma(w) T of the canonical matrix (the
+        internal sum is basis free), the external indices through the
+        rotated factors B_Q,tr = sum_p T_pt B_Q,pr; or index arrays into
+        the space's basis, r over those rotated orbitals at their
+        semicanonical energies (the environment: Sigma^E's samples,
+        `environment_self_energy_samples`, on rows = cols = act).
+
+    The samples are those of `fitted_self_energy_matrix_imaginary_axis` (the
+    Lorentzian fit of W - 1 on `_screening_grid`, the poles of
+    `screening_fit_grid`, GW_DENSITY_W_FIT_TIKHONOV) on these elements only:
+    the rectangular block by `fitted_self_energy_block_imaginary_axis`
+    ((W - 1) applied to the rows), the diagonal by
+    `fitted_self_energy_diagonal_imaginary_axis`, the columns in blocks of
+    numerics.layout.tile_gb (DOWNFOLDING_SIGMA_TILE_GB where None).
+    imagfrequency slices or rotates the run's three-index factors;
+    space-time builds them from its ISDF factors, B_Q,tr = sum_P D_PQ X_Pt
+    X_Pr, X the canonical collocation (rotated by T for a rotated index)."""
+    if low.mode == 'casida':
+        raise NotImplementedError(
+            "coupling_self_energy_samples samples the screened interaction "
+            "of the numerical routes on the imaginary axis; this low-level "
+            "result is mode='casida': use mode='imagfrequency' or "
+            "mode='space-time'.")
+    chans = _channels(low, active_space)
+    if len(chans) != 1:
+        raise NotImplementedError(
+            'coupling_self_energy_samples: one restricted channel; an '
+            'unrestricted result has no dressed coupling.')
+    chan = chans[0]
+    rows = np.asarray(rows, dtype=int)
+    cols = np.asarray(cols, dtype=int)
+    query = np.atleast_1d(np.asarray(query_freqs, dtype=float))
+    if internal is None:
+        eps_r = _canonical(chan).eps
+    else:
+        internal = np.asarray(internal, dtype=int)
+        eps_r = chan.eps[internal]
+    block = np.zeros((len(query), len(rows), len(cols)), dtype=complex)
+    diagonal = np.zeros((len(query), len(cols)), dtype=complex)
+    if len(eps_r) == 0 or len(cols) == 0:
+        return block, diagonal
+    points, w_grid = _screening_grid(low)
+    poles = screening_fit_grid(low.eps, low.nocc, low.numerics)[2]
+    fit = (eps_r - _mid_gap(chan), points, w_grid, query, poles,
+           GW_DENSITY_W_FIT_TIKHONOV)
+    left = _external_factors(low, chan, rows, internal) if len(rows) else None
+    # per column: the factors, (W - 1) B and the m-major copy; on space-time
+    # the collocated pairs (points x n_r) as well, before D^T contracts them
+    naux = (max(low.cache['factors'][1].shape) if low.mode == 'space-time'
+            else low.factors.shape[0])
+    per_col = 3 * 8 * naux * len(eps_r)
+    size = max(1, int(_sigma_tile_gb(low.numerics) * BYTES_PER_GB // per_col))
+    for start in range(0, len(cols), size):
+        part = slice(start, min(start + size, len(cols)))
+        right = _external_factors(low, chan, cols[part], internal)
+        if left is not None:
+            block[:, :, part] = fitted_self_energy_block_imaginary_axis(
+                left, right, *fit)
+        diagonal[:, part] = fitted_self_energy_diagonal_imaginary_axis(
+            right, *fit)
+    return block, diagonal
+
+
+def _external_factors(low, chan, rows, internal):
+    """B[Q, t, r] (naux, len(rows), n_r) of one channel: t over `rows` of
+    its orbital basis (the rotated orbitals of a rotated channel), r over
+    every canonical orbital (internal None) or over the orbitals `internal`
+    of its basis. imagfrequency: the run's factors, rotated on the rotated
+    indices; space-time: D^T (X_t X_r) of the canonical collocation X,
+    rotated by T on the rotated indices."""
+    T = chan.rotation
+    if low.mode == 'space-time':
+        x, d = _canonical(chan).collocation, low.cache['factors'][1]
+        x_t = x[:, rows] if T is None else x @ T[:, rows]
+        x_r = (x if internal is None
+               else x[:, internal] if T is None else x @ T[:, internal])
+        pairs = (x_t[:, :, None] * x_r[:, None, :]).reshape(len(x), -1)
+        return (d.T @ pairs).reshape(d.shape[1], len(rows), x_r.shape[1])
+    b = _canonical(chan).factors
+    if T is None:
+        out = b[:, rows]
+        return out if internal is None else out[:, :, internal]
+    # sum_p B_Q,pm T_pt, as one GEMM over (Q, m)
+    out = np.matmul(b.transpose(0, 2, 1), T[:, rows]).transpose(0, 2, 1)
+    return (np.ascontiguousarray(out) if internal is None
+            else out @ T[:, internal])
 
 
 # ---------------------------------------------------- 4. the checks of Sigma^E

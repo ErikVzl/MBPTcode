@@ -56,7 +56,7 @@ from src.EffectiveHamiltonian.solvers.solve import (ENGINES,
 
 from .core import core_terms
 from .double_counting import double_counting
-from .hybridization import (COUPLINGS, DELTA_BLOCKS, DELTA_METHODS,
+from .hybridization import (COUPLINGS, DELTA_BLOCKS, DELTA_METHODS, DRESSED,
                             STATIC_METHODS, Coupling, DeltaOffWarning,
                             StaticDeltaWarning,
                             fock_coupling, state_averaged_delta,
@@ -840,7 +840,19 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
     the folded blocks are 0.0, and diagnostics['fock_coupling']['coupling']
     names the choice. E_0's Delta term e_c_hybridization does not depend on
     it: it is the rotation's double counting against e_c_full (RPA on the
-    reference's propagators), and X is not in e_c_full.
+    reference's propagators), and X is not in e_c_full. DRESSED
+    (hybridization.py): the bare Fock operator dressed with the static
+    G0W0 correlation self-energy S of the reference, F + S
+    (`CouplingSelfEnergy`, from the method's `coupling_self_energy`: method
+    'rpa' on imagfrequency or space-time; casida and method 'hf' are
+    refused, NotImplementedError, before the downfold), the internal
+    orbital over every orbital (full G),
+    S_te = Re Sigma_te(eps_t) at the active orbital's energy, the levels
+    those of F + diag S; e_singles and e_c_hybridization stay those of
+    'bare'. diagnostics['fock_coupling']['dressing'] records the norms of F,
+    S and F + S per folded block, the level shifts and the settings of S
+    (`Coupling.dressing`). Why it counts nothing twice:
+    docs/methods/downfolding.md, the dressed coupling.
 
     delta_blocks: which blocks of that operator the coupling folds
     (DELTA_BLOCKS; either spelling, anything else ValueError). 'all', the
@@ -893,6 +905,12 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
         # then adds the E_0 term of the hybridized space (e_c_hybridization)
         if rotated and delta:
             method_opts['hybridization'] = True
+        # the dressed coupling's self-energy, from the method (which refuses
+        # where it has none), before the downfold: a refusal costs nothing
+        self_energy = None
+        if rotated and delta and delta_coupling == DRESSED:
+            self_energy = LOW_LEVEL[method].coupling_self_energy(low,
+                                                                 spaces[0])
         # `downfold` is called from this function itself, not from a helper:
         # the method's warnings count the frames up to the caller of this one
         terms = LOW_LEVEL[method].downfold(
@@ -918,11 +936,15 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
             # one channel and spin_free: an unrestricted reference with a
             # basis and Delta on, and spin_free=False with a basis and Delta
             # on, are refused above (_require_delta_route)
+            # self_energy is passed only with DRESSED: fock_coupling's
+            # call for the other couplings is the one it was before
+            with_self_energy = {} if self_energy is None else {
+                'self_energy': self_energy}
             coupling = fock_coupling(
                 mf, mo[0], rotations[0], eps[0], spaces[0],
                 blocks=DELTA_BLOCKS[delta_blocks] if _blocks is None
                 else _blocks,
-                coupling=delta_coupling, with_df=with_df)
+                coupling=delta_coupling, with_df=with_df, **with_self_energy)
             # the environment's singles energy belongs to the coupled model:
             # in e0, not in e0_without_delta = g_eff[0] (packed above)
             energies = replace(energies, e_singles=coupling.e_singles)
@@ -931,6 +953,8 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
                                             'coupling': coupling.coupling,
                                             'blocks': coupling.blocks,
                                             'e_singles': coupling.e_singles}
+            if coupling.dressing is not None:
+                diagnostics['fock_coupling']['dressing'] = coupling.dressing
         elif rotated:
             # stacklevel 2: the caller of build_effective_hamiltonian
             flag('delta_off',
