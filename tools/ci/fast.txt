@@ -78,6 +78,7 @@ pytest test_df_check.py
 pytest test_df_ladder.py
 pytest test_downfolded_seeds.py
 pytest test_downfolding_bare_integrals.py
+pytest test_downfolding_delta_regularization.py
 pytest test_downfolding_coh.py
 pytest test_downfolding_coh_dynamic.py
 pytest test_downfolding_energy.py

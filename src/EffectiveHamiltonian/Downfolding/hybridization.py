@@ -93,6 +93,15 @@ The hole part of a static form is a one-body term with the sign of the
 particle one plus the constant c = -g tr(D_hole), g the spin weight
 (`spin_weight`): the static hole operator sum D_h a_t a+_u is a constant
 minus a one-body term. Without a hole side c = 0.
+
+Where w meets a level lam with a coupling, 1/(w - lam) diverges (an
+intruder state). numerics.downfolding.delta_regularization, eta, replaces
+every denominator x of both forms by Re 1/(x + i eta) = x / (x^2 + eta^2),
+the kernel of the dynamic methods (`delta_kernel` of
+solvers/dynamic_backends.py), so that D_SA and Delta(E) of 'sa_remainder'
+agree; eta = 0, the default, is the unregularized form bit for bit.
+`state_averaged_delta` reports, on request, how close each side comes to
+such a level.
 """
 from dataclasses import dataclass, replace
 from typing import Optional
@@ -102,8 +111,11 @@ from pyscf import scf
 from pyscf.df import df_jk
 from pyscf.scf.hf import get_jk
 
+from src.Base.numerics.constants import \
+    DOWNFOLDING_DELTA_REPORT_COUPLING_FLOOR
 from src.Base.numerics.numerics import numerics_or_default
 from src.Base.utils.choices import require_choice
+from src.EffectiveHamiltonian.solvers.dynamic_backends import delta_kernel
 
 from .spin import spin_weight
 
@@ -536,24 +548,35 @@ def attachment_moment(h1, eri, dm1, dm2):
     return mean_field - removal_moment(h1, eri, dm1, dm2).T
 
 
-def _static_block(b, lam, w):
+def _static_block(b, lam, w, eta):
     """D_tu = 1/2 [Delta_tu(w_t) + Delta_tu(w_u)], Delta_tu(x) = sum_e b_te
     b_ue / (x - lam_e), over the rows of b; rows of b that are zero give
-    zero rows and columns, and their w is not read."""
+    zero rows and columns, and their w is not read. eta
+    (numerics.downfolding.delta_regularization): each 1 / (x - lam_e) is
+    Re 1/(x - lam_e + i eta) (`delta_kernel`), the dynamic methods' kernel;
+    eta = 0 is the unregularized form bit for bit (and, as before, without a
+    guard of a zero denominator)."""
     out = np.zeros((len(b), len(b)))
     rows = np.flatnonzero(np.any(b != 0.0, axis=1))
     if len(rows) == 0:
         return out
     br = b[rows]
-    at_t = (br / (w[rows, None] - lam[None, :])) @ br.T     # Delta_tu(w_t)
+    x = w[rows, None] - lam[None, :]
+    if eta == 0.0:
+        at_t = (br / x) @ br.T                              # Delta_tu(w_t)
+    else:
+        at_t = (br * delta_kernel(x, eta)) @ br.T
     out[np.ix_(rows, rows)] = 0.5 * (at_t + at_t.T)
     return out
 
 
-def static_mf_delta(coupling):
+def static_mf_delta(coupling, numerics=None):
     """(D, c): the static form 'static_mf' of Delta, at the mean-field
     energies eps = coupling.eps_active (the diagonal of the bare Fock
-    operator on the active block, the operator the levels come from):
+    operator on the active block, the operator the levels come from);
+    numerics: a `Numerics` (None: the defaults), whose
+    downfolding.delta_regularization eta regularizes every denominator
+    (`_static_block`):
 
         D_tu = 1/2 [Delta_tu(eps_t) + Delta_tu(eps_u)],
         Delta_tu(w) = sum_e b_te b_ue / (w - lam_e)      particle side
@@ -568,22 +591,27 @@ def static_mf_delta(coupling):
     occupied orbitals, whose b_hole is zero, or no active occupied orbital)
     c = 0. A plain function: the warning of 'static_mf' (StaticDeltaWarning)
     is raised where the method is chosen."""
+    eta = numerics_or_default(numerics).downfolding.delta_regularization
     eps = np.asarray(coupling.eps_active, dtype=float)
     particle = _static_block(np.asarray(coupling.b_particle, dtype=float),
                              np.asarray(coupling.lam_virtual, dtype=float),
-                             eps)
+                             eps, eta)
     hole = _static_block(np.asarray(coupling.b_hole, dtype=float),
-                         np.asarray(coupling.lam_occupied, dtype=float), eps)
+                         np.asarray(coupling.lam_occupied, dtype=float), eps,
+                         eta)
     c = -spin_weight((coupling,)) * float(np.trace(hole))
     return particle + hole, c
 
 
-def state_averaged_delta(h1, eri, coupling, rdms, numerics):
+def state_averaged_delta(h1, eri, coupling, rdms, numerics, report=None):
     """(D, c): the static form 'static_sa' of Delta, D_SA, from a set of
     states of the static Hamiltonian (h1, eri chemist), which enter with
     equal weight. rdms: [(dm1, dm2), ...], one spin-summed pair per state
     (pyscf's convention, `removal_moment`); numerics: a `Numerics` (None:
-    the defaults).
+    the defaults); its downfolding.delta_regularization eta regularizes
+    every denominator below, 1 / (x - lam_e) -> Re 1/(x - lam_e + i eta)
+    (`_static_block`), as the dynamic methods do, so that 'sa_remainder',
+    which subtracts D_SA from Delta(E), sees the same kernel in both.
 
     Each side is built on its active orbitals (its own kind, or all of A
     with cross-kind rows, below) from a state-averaged occupation gamma and
@@ -626,10 +654,24 @@ def state_averaged_delta(h1, eri, coupling, rdms, numerics):
     operator's normal ordering holds on any rows), to the energy; c = 0
     without a hole side. A side whose coupling is zero (b_hole for canonical
     occupied orbitals with 'rotation', or no active orbital with a row)
-    gives a zero block. No state at all is refused (ValueError)."""
+    gives a zero block. No state at all is refused (ValueError).
+
+    report: None, or a dict that is filled with the closeness of each side
+    to an intruder state (a removal or attachment energy w_k on an
+    environment level lam_e), report['particle'] and report['hole'] =
+    {'min_distance': min |w_k - lam_e|, 'max_term': max b'_ke^2 /
+    |w_k - lam_e|, and at that maximum 'w': w_k, 'lam': lam_e, 'b':
+    |b'_ke|}, Ha, over the kept energies w_k of the side and the levels
+    whose coupling |b'_ke| (b' = (V_r U)^T b, the removal orbitals above)
+    exceeds DOWNFOLDING_DELTA_REPORT_COUPLING_FLOOR (1e-8); max_term is
+    unregularized whatever eta is, the size of the danger (inf on a level).
+    A side that couples nothing there (no coupling, no kept direction, or no
+    |b'_ke| above the floor) is None. The return value does not depend on
+    it."""
     if not rdms:
         raise ValueError('state_averaged_delta needs at least one state.')
-    floor = numerics_or_default(numerics).downfolding.delta_occupation_floor
+    settings = numerics_or_default(numerics).downfolding
+    floor = settings.delta_occupation_floor
     g = spin_weight((coupling,))
     n_act, n_occ = len(coupling.eps_active), coupling.n_act_occ
     every = np.arange(n_act)
@@ -649,9 +691,10 @@ def state_averaged_delta(h1, eri, coupling, rdms, numerics):
               attachment_moment))
     d = np.zeros((n_act, n_act))
     blocks = []
-    for idx, b, lam, occupation_of, moment in sides:
+    for name, (idx, b, lam, occupation_of, moment) in zip(
+            ('particle', 'hole'), sides):
         b = np.asarray(b, dtype=float)[idx]
-        block = np.zeros((len(idx), len(idx)))
+        block, closest = np.zeros((len(idx), len(idx))), None
         if np.any(b):
             gamma = np.mean([occupation_of(dm1, idx) for dm1, _ in rdms],
                             axis=0)
@@ -666,9 +709,11 @@ def state_averaged_delta(h1, eri, coupling, rdms, numerics):
             groups = ([np.arange(n_occ), np.arange(n_occ, n_act)]
                       if len(idx) == n_act and 0 < n_occ < n_act
                       else [np.arange(len(idx))])
-            block = _averaged_block(gamma, m1, b,
-                                    np.asarray(lam, dtype=float), floor,
-                                    groups)
+            block, closest = _averaged_block(
+                gamma, m1, b, np.asarray(lam, dtype=float), floor,
+                settings.delta_regularization, groups)
+        if report is not None:
+            report[name] = closest
         # the two sides overlap once widened: their blocks add
         d[np.ix_(idx, idx)] += block
         blocks.append(block)
@@ -692,15 +737,18 @@ def _removal_orbitals(gamma, m1, floor):
     return v_r @ u, w
 
 
-def _averaged_block(gamma, m1, b, lam, floor, groups=None):
-    """The block of D_SA of one side (`state_averaged_delta`): gamma and m1
+def _averaged_block(gamma, m1, b, lam, floor, eta, groups=None):
+    """(block, closest): the block of D_SA of one side
+    (`state_averaged_delta`): gamma and m1
     the state-averaged occupation and first moment on that side's active
     orbitals, b (n, n_levels) its coupling on them, lam its levels; the
     directions of gamma with occupation at or below `floor` dropped.
     groups (index arrays into the side's orbitals, default all of them in
     one): each is diagonalized on its own (`_removal_orbitals`), its
     orbitals zero outside it, and D' = 1/2 [Delta'(w_k) + Delta'(w_l)] is
-    taken over the kept orbitals of every group together."""
+    taken over the kept orbitals of every group together, regularized by
+    eta (`_static_block`). closest: the side's entry of the report
+    (`_closest_level`), None without a kept direction."""
     n = len(b)
     parts = []
     for grp in ([np.arange(n)] if groups is None else groups):
@@ -716,9 +764,28 @@ def _averaged_block(gamma, m1, b, lam, floor, groups=None):
             full[grp] = o
             parts.append((full, w))
     if not parts:
-        return np.zeros((n, n))
+        return np.zeros((n, n)), None
     orbitals = (parts[0][0] if len(parts) == 1
                 else np.hstack([o for o, _ in parts]))
     w = parts[0][1] if len(parts) == 1 else np.concatenate([w for _, w in parts])
-    d_prime = _static_block(orbitals.T @ b, lam, w)
-    return orbitals @ d_prime @ orbitals.T
+    b_prime = orbitals.T @ b
+    d_prime = _static_block(b_prime, lam, w, eta)
+    return orbitals @ d_prime @ orbitals.T, _closest_level(w, lam, b_prime)
+
+
+def _closest_level(w, lam, b_prime):
+    """The report of one side of D_SA (`state_averaged_delta`):
+    {'min_distance', 'max_term', 'w', 'lam', 'b'} over the pairs (k, e)
+    with |b'_ke| above DOWNFOLDING_DELTA_REPORT_COUPLING_FLOOR, the term
+    b'_ke^2 / |w_k - lam_e| unregularized; None without such a pair."""
+    size = np.abs(b_prime)
+    seen = size > DOWNFOLDING_DELTA_REPORT_COUPLING_FLOOR
+    if not np.any(seen):
+        return None
+    distance = np.abs(w[:, None] - lam[None, :])
+    with np.errstate(divide='ignore', invalid='ignore'):
+        term = np.where(seen, size ** 2 / distance, 0.0)
+    k, e = np.unravel_index(np.argmax(term), term.shape)
+    return {'min_distance': float(distance[seen].min()),
+            'max_term': float(term[k, e]), 'w': float(w[k]),
+            'lam': float(lam[e]), 'b': float(size[k, e])}

@@ -57,7 +57,13 @@ only: a linearization point E0 within delta_pole_warn of a pole of the states
 handed in (also 'delta_near_pole'), and a linearization error above
 numerics.downfolding.delta_linearization_warn (DeltaLinearizationWarning,
 'delta_linearization'). A denominator smaller than delta_conv is evaluated at
-that size, so a root on a pole is finite, never inf or NaN. The algebra is
+that size, so a root on a pole is finite, never inf or NaN. With
+numerics.downfolding.delta_regularization = eta > 0 every denominator x of
+Delta is Re 1/(x + i eta) = x / (x^2 + eta^2) instead (`delta_kernel`, the
+derivative (eta^2 - x^2) / (x^2 + eta^2)^2), in every method, finite
+everywhere, so nothing is clamped; eta = 0, the default, is the kernel
+above bit for bit. The smallest denominator and the flags that read it
+stay those of the unregularized x. The algebra is
 the kernel `delta_roots`, on dense arrays only, which knows neither the
 engine nor the spin structure of the integrals: it is tested with two spin channels and both kinds of side on a
 model.
@@ -258,11 +264,30 @@ def dense_memory_limit_gb(numerics):
 
 
 # ----------------------------------------------------------------- the kernel
+def delta_kernel(x, eta, derivative=False):
+    """The kernel of Delta at its denominators x (an array): Re 1/(x + i
+    eta) = x / (x^2 + eta^2), or with `derivative` its derivative in the
+    energy, (eta^2 - x^2) / (x^2 + eta^2)^2 (x = E - E_M -+ lam moves with
+    E at unit rate). eta is numerics.downfolding.delta_regularization, the
+    real part of an imaginary level shift against intruder states: a term
+    is at most 1 / (2 eta) in size, zero on a level, and at |x| >> eta
+    changed by about eta^2 / x^2 relative. eta = 0 returns 1.0 / x and
+    -1.0 / x ** 2 exactly, the unregularized kernel (no guard of x = 0:
+    the callers clamp there)."""
+    if eta == 0.0:
+        return -1.0 / x ** 2 if derivative else 1.0 / x
+    square = x * x + eta * eta
+    if derivative:
+        return (eta * eta - x * x) / square ** 2
+    return x / square
+
+
 class _Sector:
     """One entry of `sectors` with the rows of b that couple; `resolution`,
-    the smallest denominator Delta resolves (`delta`)."""
+    the smallest denominator Delta resolves at eta = 0 (`delta`); `eta`,
+    numerics.downfolding.delta_regularization (`delta_kernel`)."""
 
-    def __init__(self, kind, e_m, amp, lam, b, resolution):
+    def __init__(self, kind, e_m, amp, lam, b, resolution, eta):
         if kind not in ('particle', 'hole'):
             raise ValueError(f"kind={kind!r}: 'particle' or 'hole'")
         self.sign = 1.0 if kind == 'particle' else -1.0
@@ -272,6 +297,7 @@ class _Sector:
         self.rows = np.flatnonzero(np.any(b != 0.0, axis=1))
         self.b = b[self.rows]
         self.resolution = resolution
+        self.eta = eta
 
     def lowest_pole(self):
         """The lowest pole E_M + lam (particle) or E_M - lam (hole) of this
@@ -288,17 +314,20 @@ class _Sector:
 
     def delta(self, energy, derivative):
         """Delta_tu(E - E_M) over the coupled rows, (dim M, r, r); its
-        derivative in E with `derivative`. A denominator smaller in size than
-        `resolution` (delta_conv: E itself is known no better) is taken at
-        that size, with its sign (+ for an exact zero), so that a root on a
-        pole gives a finite Delta, which the smallest denominator reports,
-        and never inf or NaN."""
+        derivative in E with `derivative`, each denominator through
+        `delta_kernel` with eta. At eta = 0 a denominator smaller in size
+        than `resolution` (delta_conv: E itself is known no better) is taken
+        at that size, with its sign (+ for an exact zero), so that a root on
+        a pole gives a finite Delta, which the smallest denominator reports,
+        and never inf or NaN; with eta > 0 the kernel is finite everywhere
+        and nothing is clamped."""
         den = self.denominators(energy)
-        small = np.abs(den) < self.resolution
-        if np.any(small):
-            den = np.where(small, np.where(den < 0, -self.resolution,
-                                           self.resolution), den)
-        r = -1.0 / den ** 2 if derivative else 1.0 / den
+        if self.eta == 0.0:
+            small = np.abs(den) < self.resolution
+            if np.any(small):
+                den = np.where(small, np.where(den < 0, -self.resolution,
+                                               self.resolution), den)
+        r = delta_kernel(den, self.eta, derivative)
         return np.einsum('me,te,ue->mtu', r, self.b, self.b, optimize=True)
 
     def amplitudes(self, c):
@@ -409,7 +438,8 @@ def delta_roots(h_n, sectors, energies, vectors, method, numerics,
         return DeltaResult(static.copy(), static, np.ones(n), np.full(n, np.inf),
                            [v.reshape(s) for v, s in zip(flat, shapes)],
                            np.ones(n, dtype=bool), extra)
-    sectors = [_Sector(*s, settings.delta_conv) for s in sectors]
+    sectors = [_Sector(*s, settings.delta_conv,
+                       settings.delta_regularization) for s in sectors]
     h_n = np.asarray(h_n, dtype=float)
     solve = _lowdin if method == 'lowdin' else _linearized
     out_e, out_c, converged = np.empty(n), [None] * n, np.ones(n, dtype=bool)
@@ -1050,21 +1080,31 @@ class _Poles:
 def _remainder_step(poles, energy, stand_in, settings):
     """(dE, Z) of one state: g = <K|Delta(E)|K> and g' its derivative from
     the `_Poles` of every side and spin, r = g - stand_in, Z = 1 / (1 - g'),
-    dE = r Z. A denominator smaller in size than delta_conv is taken at that
-    size with its sign (+ for an exact zero), as in the dense kernel, so a
-    state on a pole gives a finite energy."""
+    dE = r Z. Each denominator goes through `delta_kernel` with
+    settings.delta_regularization (eta), as in the dense kernel and in D_SA,
+    the stand-in, so that r holds no resonant term that D_SA regularized.
+    At eta = 0 a denominator smaller in size than delta_conv is taken at
+    that size with its sign (+ for an exact zero), as in the dense kernel,
+    so a state on a pole gives a finite energy; with eta > 0 nothing is
+    clamped."""
+    eta = settings.delta_regularization
     g, dg = 0.0, 0.0
     for p in poles:
         if p.poles.size == 0:
             continue
         den = p.denominators(energy)
-        small = np.abs(den) < settings.delta_conv
-        if np.any(small):
-            den = np.where(small, np.where(den < 0, -settings.delta_conv,
-                                           settings.delta_conv), den)
         strength = p.strengths()
-        g += float(np.sum(strength / den))
-        dg -= float(np.sum(strength / den ** 2))
+        if eta == 0.0:
+            # the unregularized code, bit for bit
+            small = np.abs(den) < settings.delta_conv
+            if np.any(small):
+                den = np.where(small, np.where(den < 0, -settings.delta_conv,
+                                               settings.delta_conv), den)
+            g += float(np.sum(strength / den))
+            dg -= float(np.sum(strength / den ** 2))
+        else:
+            g += float(np.sum(strength * delta_kernel(den, eta)))
+            dg += float(np.sum(strength * delta_kernel(den, eta, True)))
     z = 1.0 / (1.0 - dg)
     return (g - stand_in) * z, z
 

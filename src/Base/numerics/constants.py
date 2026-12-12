@@ -506,6 +506,25 @@ DOWNFOLDING_DELTA_RANK_TOL = 1e-8
 # and the overlap sees only the first); an estimate of the second-order
 # relaxation, sum_K' |<K'|Delta - D|K>|^2 / (E_K - E_K'), is future work.
 DOWNFOLDING_DELTA_REMAINDER_WARN = 1e-2
+# The regularization eta, Ha, of every denominator x of Delta against
+# intruder states (`Downfolding.hybridization._static_block`, the static
+# forms 'static_mf' and D_SA, and `solvers.dynamic_backends`, 'lowdin',
+# 'linearized' and 'sa_remainder'): x -> Re 1/(x + i eta) = x / (x^2 +
+# eta^2), the real part of the imaginary level shift CASPT2 and NEVPT2 use
+# against intruders, and its derivative in the energy (eta^2 - x^2) /
+# (x^2 + eta^2)^2. An energy w Delta is evaluated at that meets an
+# environment level lam with a coupling b gives |b|^2 / (w - lam) without
+# it (acetone/aug-cc-pVTZ RHF, NO virtuals, the dressed coupling: w 1.8e-4
+# Ha from lam with |b| 0.027, max |D_SA| 4.1 Ha); with it a term is at most
+# |b|^2 / (2 eta), and a level at x >> eta changes by about eta^2 / x^2
+# relative. 0.0, no regularization and the code before the setting, bit for
+# bit, until a value is chosen from a measurement.
+DOWNFOLDING_DELTA_REGULARIZATION = 0.0
+# A coupling |b'_ke| (in the removal or attachment orbitals of D_SA) at or
+# below this does not count for the smallest distance min |w_k - lam_e| of
+# the report of `state_averaged_delta`: a level it does not couple to is no
+# intruder.
+DOWNFOLDING_DELTA_REPORT_COUPLING_FLOOR = 1e-8
 # The memory, in GB, the dense Delta methods ('lowdin', 'linearized') may take
 # outside a Slurm job when numerics.layout.delta_dense_gb is None; inside one
 # the default is the share of the allocation (`allocation_max_memory_mb`).

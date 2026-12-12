@@ -138,7 +138,7 @@ Options of the RPA:
 | | `coh` | `None` (default), `'static'` or `'dynamic'`, with `sigma` set only: the Coulomb hole of the active lines, added to h_eff next to Sigma_bar; `'dynamic'` with the residual screening at its frequencies (casida canonical, imagfrequency; not mrpa), `'static'` its fast-mode limit ([below](#the-coulomb-hole-of-the-active-lines-coh)) |
 | | `sigma_energies` | `'mf'` (default): Sigma^E at the mean-field energies of the active orbitals; `'qp'`: at their QP energies (`low.qp`, needs `qp=True`; refused with `sigma=None`) |
 | | `diagnostics` | a tuple of names, default all; see below |
-| | `numerics` | `None` (default): the settings of the run; a `Numerics` whose `downfolding` section (the Sigma^E settings `srg_s`, `pole_margin`, `continuation_margin`; the cut check of a rotated basis, `no_cut_warn`; where the bare integrals come from, `bare_integrals`; the Delta settings `delta_pole_warn`, `delta_conv`, `delta_max_iter`, `delta_weight_floor`, `delta_degenerate`, `delta_linearization_warn`, `delta_occupation_floor`, `delta_lanczos_depth`, `delta_rank_tol`, `delta_remainder_warn`) and `layout` section (the memory of the dense Delta methods, `delta_dense_gb`) are used for this Hamiltonian instead, the rest equal to the run's. The record keeps them as `h.numerics`, and `h.solve` hands them to the Delta solvers ([Settings](#the-settings-of-delta)) |
+| | `numerics` | `None` (default): the settings of the run; a `Numerics` whose `downfolding` section (the Sigma^E settings `srg_s`, `pole_margin`, `continuation_margin`; the cut check of a rotated basis, `no_cut_warn`; where the bare integrals come from, `bare_integrals`; the Delta settings `delta_pole_warn`, `delta_conv`, `delta_max_iter`, `delta_weight_floor`, `delta_degenerate`, `delta_linearization_warn`, `delta_occupation_floor`, `delta_lanczos_depth`, `delta_rank_tol`, `delta_remainder_warn`, `delta_regularization`) and `layout` section (the memory of the dense Delta methods, `delta_dense_gb`) are used for this Hamiltonian instead, the rest equal to the run's. The record keeps them as `h.numerics`, and `h.solve` hands them to the Delta solvers ([Settings](#the-settings-of-delta)) |
 
 What the two calls return is in [What you get back](#what-you-get-back).
 
@@ -1095,10 +1095,67 @@ other difference is refused, `NumericsMismatch`).
 | `delta_lanczos_depth` | 5 | the blocks of the block Lanczos of `'sa_remainder'`; `out['lanczos_change']` is the change of each correction from one block less |
 | `delta_rank_tol` | 1e-8 | block Lanczos takes a start vector of smaller norm as zero and drops a direction of smaller norm |
 | `delta_remainder_warn` | 1e-2 Ha | `'sa_remainder'` flags a correction above this (`'delta_remainder_large'`), a conservative heuristic threshold with known false positives ([above](#choosing-the-delta-method)) |
+| `delta_regularization` | 0.0 Ha | eta: every denominator x of Delta, static and dynamic, becomes x / (x^2 + eta^2) ([below](#intruder-states-of-delta-delta_regularization)); 0.0 is no regularization, the code before the setting bit for bit; refused when negative or not finite |
 | `layout.delta_dense_gb` | None | the memory limit of the dense methods ([above](#memory-of-the-dense-delta-methods)) |
 
 The Sigma^E settings of the same section (`srg_s`, `pole_margin`,
 `continuation_margin`) are described with Sigma^E below.
+
+### Intruder states of Delta (`delta_regularization`)
+
+Every form of Delta evaluates b (w - lam)^-1 b^T at some energy w: the
+orbital energies (`'static_mf'`), the state-averaged removal and attachment
+energies (D_SA, `'static_sa'`, and the stand-in of `'sa_remainder'`), the
+state energies E - E_M (`'lowdin'`, `'linearized'`, the remainder). When w
+lands on an environment level lam with a coupling that is not negligible,
+the term |b|^2 / (w - lam) diverges: an intruder state, as in CASPT2 and
+NEVPT2. Found on acetone/aug-cc-pVTZ (RHF, NO virtuals, `'dressed'`): on
+the particle side of D_SA a state-averaged energy w = 0.2671 Ha lies
+1.8e-4 Ha from a level lam = 0.2673 Ha with |b| = 0.027, which gives
+max |D_SA| = 4.08 Ha and `'sa_remainder'` corrections of about 8 Ha. In a
+dense virtual spectrum (augmented triple zeta) this happens at random
+across a grid of molecules and spaces.
+
+`numerics.downfolding.delta_regularization` = eta (Ha) replaces every
+denominator x of Delta by the real part of an imaginary level shift:
+
+    1/x   ->  Re 1/(x + i eta)  =  x / (x^2 + eta^2)
+    d/dE  ->  (eta^2 - x^2) / (x^2 + eta^2)^2       (Z, 'linearized', the remainder's r')
+
+in every form alike (`hybridization._static_block` for `'static_mf'` and
+D_SA; `dynamic_backends.delta_kernel` in `_Sector.delta`, the dense kernel
+of `'lowdin'` and `'linearized'`, and in `_remainder_step`, the Lanczos
+poles of `'sa_remainder'`). The same eta everywhere matters:
+`'sa_remainder'` adds <K|Delta(E) - D_SA|K>, and a resonant term regularized
+in D_SA but not in Delta(E) would come back through the remainder. A term is
+then at most |b|^2 / (2 eta) (at x = eta) and zero on the level itself; at
+a distance x >> eta it changes by about eta^2 / x^2 relative (eta = 0.01 Ha
+moves a term 0.2 Ha away by 0.25%). eta = 0.0, the default, is the code
+before the setting, bit for bit (checked on water and N2 for all five
+methods against 688c2f1), including the clamp of the dynamic methods,
+which evaluate a denominator smaller than `delta_conv` at that size; with
+eta > 0 the kernel is finite everywhere and nothing is clamped. The default
+will be chosen from a measurement. The smallest denominators the dynamic
+methods report (`out['min_denominator']`, the `'delta_near_pole'` flag
+against `delta_pole_warn`) stay those of the unregularized x, so a root
+near a level is still flagged. The record keeps eta in
+`h.diagnostics['fock_coupling']['delta_regularization']`.
+
+**The report of D_SA.** `state_averaged_delta(h1, eri, coupling, rdms,
+numerics, report=report)` with a dict `report` fills, per side,
+`report['particle']` and `report['hole']` with
+
+| key | what |
+|---|---|
+| `'min_distance'` | min \|w_k - lam_e\| over the kept removal (attachment) energies w_k and the levels whose coupling \|b'_ke\| exceeds 1e-8 (`DOWNFOLDING_DELTA_REPORT_COUPLING_FLOOR`), b' = (V_r U)^T b the coupling in the removal orbitals |
+| `'max_term'` | max b'_ke^2 / \|w_k - lam_e\| over the same pairs, unregularized whatever eta is: the size of the danger (inf on a level) |
+| `'w'`, `'lam'`, `'b'` | w_k, lam_e and \|b'_ke\| at that maximum |
+
+A side that couples nothing (no coupling, no kept direction of gamma, or no
+\|b'_ke\| above the floor) is `None`. The return value (D, c) does not
+depend on the report. The dynamic
+methods report the closeness of each root to a pole themselves
+(`out['min_denominator']`, `'delta_near_pole'`), unchanged by this setting.
 
 ### mRPA on a rotated basis
 
@@ -2104,7 +2161,9 @@ The entries:
   commit c3beee9).
 - `'fock_coupling'` (a rotated basis with Delta on): `{'folded': the norm
   of each coupling block, 'left_out': the norms of what Delta does not
-  fold}` ([References that are not HF](#references-that-are-not-hf)), with
+  fold}` ([References that are not HF](#references-that-are-not-hf)),
+  `'delta_regularization'`, the eta every Delta of the record is evaluated
+  with ([Intruder states of Delta](#intruder-states-of-delta-delta_regularization)), with
   `delta_coupling='dressed'` also `'dressing'`, the norms of F and S, the
   level shifts and the settings of S
   ([the dressed coupling](#the-dressed-coupling-delta_couplingdressed)).

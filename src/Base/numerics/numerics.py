@@ -68,6 +68,7 @@ from src.Base.numerics.constants import (BSE_ADJOINTS, BSE_DAVIDSON_CONV_TOL,
                                          DOWNFOLDING_DELTA_OCCUPATION_FLOOR,
                                          DOWNFOLDING_DELTA_POLE_WARN,
                                          DOWNFOLDING_DELTA_RANK_TOL,
+                                         DOWNFOLDING_DELTA_REGULARIZATION,
                                          DOWNFOLDING_DELTA_REMAINDER_WARN,
                                          DOWNFOLDING_DELTA_WEIGHT_FLOOR,
                                          DOWNFOLDING_NO_CUT_WARN,
@@ -638,6 +639,17 @@ class DownfoldingNumerics:
     threshold is a conservative heuristic with known false positives (the
     comment of DOWNFOLDING_DELTA_REMAINDER_WARN), not a proof that a
     flagged energy is wrong.
+    delta_regularization, eta, Hartree (default
+    DOWNFOLDING_DELTA_REGULARIZATION, 0.0): every denominator x of Delta,
+    in the static forms (`Downfolding.hybridization`, 'static_mf' and D_SA)
+    and in the dynamic methods, becomes Re 1/(x + i eta) = x / (x^2 +
+    eta^2), and its derivative in the energy (eta^2 - x^2) / (x^2 +
+    eta^2)^2, the real part of the imaginary level shift of CASPT2/NEVPT2
+    against intruder states (an energy w that meets an environment level).
+    A term is then at most |b|^2 / (2 eta); at x >> eta it changes by about
+    eta^2 / x^2 relative. 0.0 is no regularization and the code before the
+    setting, bit for bit, with the delta_conv clamp of the dynamic methods;
+    with eta > 0 the kernel is finite everywhere and there is no clamp.
 
     The bare integrals of the effective Hamiltonian (`Downfolding.
     effective_hamiltonian.build_effective_hamiltonian`): bare_integrals,
@@ -653,7 +665,8 @@ class DownfoldingNumerics:
     comment of DOWNFOLDING_BARE_INTEGRALS). The build records what it used
     in diagnostics['bare_integrals'].
 
-    Refused when built: a bare_integrals other than 'df' or 'exact', a
+    Refused when built: a delta_regularization that is not finite and
+    non-negative, a bare_integrals other than 'df' or 'exact', a
     coh_wr other than 'woodbury' or 'dyson', srg_s that is not a finite
     positive number or None,
     a negative pole_margin, continuation_margin, no_cut_warn,
@@ -680,8 +693,14 @@ class DownfoldingNumerics:
     delta_rank_tol: float = DOWNFOLDING_DELTA_RANK_TOL
     delta_remainder_warn: float = DOWNFOLDING_DELTA_REMAINDER_WARN
     bare_integrals: str = DOWNFOLDING_BARE_INTEGRALS
+    delta_regularization: float = DOWNFOLDING_DELTA_REGULARIZATION
 
     def __post_init__(self):
+        if not (math.isfinite(self.delta_regularization)
+                and self.delta_regularization >= 0):
+            raise ValueError(f'delta_regularization='
+                             f'{self.delta_regularization!r}: a finite '
+                             'non-negative eta, Hartree (0.0: none)')
         if self.bare_integrals not in ('df', 'exact'):
             raise ValueError(f"bare_integrals={self.bare_integrals!r}: 'df' "
                              "(the mean field's density fit) or 'exact' "

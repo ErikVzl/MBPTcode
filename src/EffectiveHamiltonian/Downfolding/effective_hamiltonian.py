@@ -594,7 +594,7 @@ class DownfoldedHamiltonian:
                  "'linearized' or 'lowdin' for energies, or 'static_sa' "
                  "(prepare_delta) for a static Hamiltonian.",
                  StaticDeltaWarning, stacklevel=stacklevel)
-            d, c = static_mf_delta(self.hybridization)
+            d, c = static_mf_delta(self.hybridization, self.numerics)
         else:
             if self.hybridization.d_sa is None:
                 raise ValueError(
@@ -796,7 +796,9 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
     h.hybridization, the term Delta folds, with its norms in
     diagnostics['fock_coupling'] = {'folded': the norm of each coupling
     block, 'left_out': the norms of what Delta does not fold, Sigma_x - v_xc
-    on a reference that is not HF}. delta=False leaves it out: the result
+    on a reference that is not HF, 'delta_regularization': the eta of
+    numerics.downfolding with which every Delta of the record is evaluated,
+    static and dynamic}. delta=False leaves it out: the result
     is the static Hamiltonian only, with DeltaOffWarning and the flag
     'delta_off'. The coupling holds the blocks `delta_blocks` names (all
     four by default): active virtual - environment virtual and active
@@ -948,11 +950,15 @@ def build_effective_hamiltonian(low, active_space, spin_free=True,
             # the environment's singles energy belongs to the coupled model:
             # in e0, not in e0_without_delta = g_eff[0] (packed above)
             energies = replace(energies, e_singles=coupling.e_singles)
+            # the eta every Delta of this record is evaluated with: the
+            # record's numerics go to prepare_delta and to the solvers
+            eta = settings.downfolding.delta_regularization
             diagnostics['fock_coupling'] = {'folded': coupling.norms,
                                             'left_out': coupling.left_out,
                                             'coupling': coupling.coupling,
                                             'blocks': coupling.blocks,
-                                            'e_singles': coupling.e_singles}
+                                            'e_singles': coupling.e_singles,
+                                            'delta_regularization': eta}
             if coupling.dressing is not None:
                 diagnostics['fock_coupling']['dressing'] = coupling.dressing
         elif rotated:
